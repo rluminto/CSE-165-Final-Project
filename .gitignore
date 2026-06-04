@@ -107,3 +107,13 @@ InitTestScene*.unity*
 /[Aa]ssets/[Ii]nit[Tt]est[Ss]cene*.unity*
 
 /Local
+
+# Local secrets
+.env
+.env.*
+*.env
+!.env.example
+secrets.json
+api_keys.txt
+geminiapi.txt
+gemini_api_key.txt
