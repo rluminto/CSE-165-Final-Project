@@ -1,0 +1,592 @@
+using System;
+using System.Collections;
+using System.IO;
+using System.Text;
+using TMPro;
+using UnityEngine;
+using UnityEngine.Networking;
+using UnityEngine.UI;
+
+public class GeminiManager : MonoBehaviour
+{
+    private string apiKey = "";
+
+    // IMPORTANT:
+    // If this component already exists in your scene, Unity may keep the old Inspector value.
+    // Manually set this field in the Inspector to gemini-2.5-flash.
+    [SerializeField] private string model = "gemini-2.5-flash";
+
+    [Header("UI References")]
+    [SerializeField] private TMP_InputField answerInput;
+    [SerializeField] private TMP_Text outputText;
+    [SerializeField] private Button submitButton;
+
+    [Header("Optional Avatar Animator")]
+    [SerializeField] private Animator avatarAnimator;
+
+    [Header("Test Question")]
+    [TextArea(2, 4)]
+    [SerializeField] private string interviewQuestion =
+        "Tell me about a time you worked through a team conflict.";
+
+    private void Start()
+    {
+        apiKey = LoadApiKey();
+
+        if (submitButton != null)
+        {
+            submitButton.onClick.AddListener(OnSubmitClicked);
+        }
+
+        ShowOutput(
+            "Gemini test ready.\n\nQuestion:\n" +
+            interviewQuestion +
+            "\n\nType an answer, then press Send to Gemini."
+        );
+    }
+
+    private void OnSubmitClicked()
+    {
+        if (answerInput == null)
+        {
+            ShowOutput("Missing AnswerInput reference. Drag your TMP_InputField into the Inspector.");
+            return;
+        }
+
+        StartCoroutine(SendAnswerToGemini(answerInput.text));
+    }
+
+    public IEnumerator SendAnswerToGemini(string userAnswer)
+    {
+        if (IsBlank(apiKey))
+        {
+            ShowOutput("Missing Gemini API key. Copy .env.example to .env and add GEMINI_API_KEY.");
+            yield break;
+        }
+
+        if (IsBlank(userAnswer))
+        {
+            ShowOutput("Type a test interview answer first.");
+            yield break;
+        }
+
+        ShowOutput("Sending answer to Gemini...");
+
+        string prompt = BuildInterviewCoachPrompt(interviewQuestion, userAnswer);
+        string requestJson = BuildRequestJson(prompt);
+
+        string url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent";
+
+        using (UnityWebRequest request = new UnityWebRequest(url, "POST"))
+        {
+            byte[] bodyRaw = Encoding.UTF8.GetBytes(requestJson);
+
+            request.uploadHandler = new UploadHandlerRaw(bodyRaw);
+            request.downloadHandler = new DownloadHandlerBuffer();
+
+            request.SetRequestHeader("Content-Type", "application/json");
+            request.SetRequestHeader("x-goog-api-key", apiKey);
+
+            Debug.Log("Sending Gemini Request JSON:\n" + requestJson);
+
+            yield return request.SendWebRequest();
+
+            string rawResponse = request.downloadHandler != null ? request.downloadHandler.text : "";
+
+            if (request.result != UnityWebRequest.Result.Success)
+            {
+                Debug.LogError("Gemini API Error:\n" + rawResponse);
+
+                ShowOutput(
+                    "Gemini request failed.\n\n" +
+                    "HTTP Code: " + request.responseCode + "\n" +
+                    "Unity Error: " + request.error + "\n\n" +
+                    "Check your API key and model name. Try model: gemini-2.5-flash."
+                );
+
+                yield break;
+            }
+
+            Debug.Log("Raw Gemini API Response:\n" + rawResponse);
+
+            try
+            {
+                CoachFeedback feedback = ParseGeminiResponse(rawResponse);
+
+                ShowOutput(FormatFeedback(feedback));
+
+                TriggerAvatarGesture(feedback.gesture);
+            }
+            catch (Exception e)
+            {
+                Debug.LogError("Parsing failed:");
+                Debug.LogException(e);
+
+                ShowOutput(
+                    "Gemini responded, but Unity could not parse the response.\n\n" +
+                    "Error:\n" + e.Message + "\n\n" +
+                    "Check the Console for:\n" +
+                    "1. Raw Gemini API Response\n" +
+                    "2. Clean Feedback JSON"
+                );
+            }
+        }
+    }
+
+    private CoachFeedback ParseGeminiResponse(string rawResponse)
+    {
+        if (IsBlank(rawResponse))
+        {
+            throw new Exception("Raw Gemini response is empty.");
+        }
+
+        GeminiApiResponse geminiResponse =
+            JsonUtility.FromJson<GeminiApiResponse>(rawResponse);
+
+        if (geminiResponse == null)
+        {
+            throw new Exception("Could not parse the outer Gemini response.");
+        }
+
+        if (geminiResponse.candidates == null || geminiResponse.candidates.Length == 0)
+        {
+            throw new Exception("Gemini returned no candidates.");
+        }
+
+        GeminiCandidate firstCandidate = geminiResponse.candidates[0];
+
+        if (firstCandidate.content == null)
+        {
+            throw new Exception("Gemini candidate content is null.");
+        }
+
+        if (firstCandidate.content.parts == null || firstCandidate.content.parts.Length == 0)
+        {
+            throw new Exception("Gemini candidate has no parts.");
+        }
+
+        StringBuilder responseTextBuilder = new StringBuilder();
+
+        foreach (GeminiPart part in firstCandidate.content.parts)
+        {
+            if (part != null && !IsBlank(part.text))
+            {
+                responseTextBuilder.Append(part.text);
+            }
+        }
+
+        string feedbackJson = responseTextBuilder.ToString();
+
+        if (IsBlank(feedbackJson))
+        {
+            throw new Exception("Gemini text response is empty after combining parts.");
+        }
+
+        feedbackJson = CleanJson(feedbackJson);
+
+        Debug.Log("Clean Feedback JSON:\n" + feedbackJson);
+
+        if (!feedbackJson.Trim().StartsWith("{") || !feedbackJson.Trim().EndsWith("}"))
+        {
+            throw new Exception("Feedback JSON is incomplete or invalid. Gemini likely got cut off before finishing.");
+        }
+
+        CoachFeedback feedback =
+            JsonUtility.FromJson<CoachFeedback>(feedbackJson);
+
+        if (feedback == null)
+        {
+            throw new Exception("Could not parse CoachFeedback JSON.");
+        }
+
+        ApplyFeedbackFallbacks(feedback);
+
+        return feedback;
+    }
+
+    private string LoadApiKey()
+    {
+        return LoadEnvValue("GEMINI_API_KEY");
+    }
+
+    private string LoadEnvValue(string variableName)
+    {
+        string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+        string[] envPaths =
+        {
+            Path.Combine(projectRoot, ".env")
+        };
+
+        foreach (string envPath in envPaths)
+        {
+            if (!File.Exists(envPath))
+            {
+                continue;
+            }
+
+            try
+            {
+                foreach (string rawLine in File.ReadAllLines(envPath))
+                {
+                    string line = rawLine.Trim();
+
+                    if (IsBlank(line) || line.StartsWith("#"))
+                    {
+                        continue;
+                    }
+
+                    if (line.StartsWith("export "))
+                    {
+                        line = line.Substring("export ".Length).Trim();
+                    }
+
+                    int equalsIndex = line.IndexOf('=');
+
+                    if (equalsIndex <= 0)
+                    {
+                        continue;
+                    }
+
+                    string key = line.Substring(0, equalsIndex).Trim();
+
+                    if (key != variableName)
+                    {
+                        continue;
+                    }
+
+                    string value = StripEnvQuotes(line.Substring(equalsIndex + 1).Trim());
+
+                    if (IsBlank(value) || value == "paste_your_gemini_api_key_here")
+                    {
+                        continue;
+                    }
+
+                    Debug.Log("Loaded " + variableName + " from " + Path.GetFileName(envPath) + ".");
+                    return value;
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("Could not read " + Path.GetFileName(envPath) + ": " + e.Message);
+            }
+        }
+
+        return "";
+    }
+
+    private string StripEnvQuotes(string value)
+    {
+        if (value.Length >= 2)
+        {
+            char first = value[0];
+            char last = value[value.Length - 1];
+
+            if ((first == '"' && last == '"') || (first == '\'' && last == '\''))
+            {
+                return value.Substring(1, value.Length - 2);
+            }
+        }
+
+        return value;
+    }
+
+    private void ApplyFeedbackFallbacks(CoachFeedback feedback)
+    {
+        if (IsBlank(feedback.strength1))
+        {
+            feedback.strength1 = "You gave a relevant answer.";
+        }
+
+        if (IsBlank(feedback.strength2))
+        {
+            feedback.strength2 = "Your answer shows effort and communication.";
+        }
+
+        if (IsBlank(feedback.improvement1))
+        {
+            feedback.improvement1 = "Add more specific details.";
+        }
+
+        if (IsBlank(feedback.improvement2))
+        {
+            feedback.improvement2 = "Include a clearer result or outcome.";
+        }
+
+        if (IsBlank(feedback.starSituation))
+        {
+            feedback.starSituation = "Add more context about the situation.";
+        }
+
+        if (IsBlank(feedback.starTask))
+        {
+            feedback.starTask = "State your responsibility more clearly.";
+        }
+
+        if (IsBlank(feedback.starAction))
+        {
+            feedback.starAction = "Explain the specific actions you took.";
+        }
+
+        if (IsBlank(feedback.starResult))
+        {
+            feedback.starResult = "End with a measurable or specific result.";
+        }
+
+        if (IsBlank(feedback.gesture))
+        {
+            feedback.gesture = "talking";
+        }
+
+        if (IsBlank(feedback.followUpQuestion))
+        {
+            feedback.followUpQuestion = "Can you add one more specific detail to your answer?";
+        }
+    }
+
+    private string BuildInterviewCoachPrompt(string question, string answer)
+    {
+        return
+            "You are an interview coach inside a VR/MR interview practice app.\n\n" +
+            "Analyze the user's interview answer.\n\n" +
+            "Return only JSON using the required schema. Keep every field short.\n\n" +
+
+            "Allowed gesture values:\n" +
+            "talking, nod, think, point, clap, thumbs_up, encourage\n\n" +
+
+            "Gesture rules:\n" +
+            "- Use clap or thumbs_up for a strong answer.\n" +
+            "- Use encourage for an okay answer that needs improvement.\n" +
+            "- Use think for an unclear or incomplete answer.\n" +
+            "- Use point when the feedback should direct attention to the STAR feedback board.\n\n" +
+
+            "Interview question:\n" +
+            question + "\n\n" +
+
+            "User answer:\n" +
+            answer;
+    }
+
+    private string BuildRequestJson(string prompt)
+    {
+        return
+            "{\n" +
+            "  \"contents\": [\n" +
+            "    {\n" +
+            "      \"parts\": [\n" +
+            "        {\n" +
+            "          \"text\": \"" + EscapeJsonString(prompt) + "\"\n" +
+            "        }\n" +
+            "      ]\n" +
+            "    }\n" +
+            "  ],\n" +
+            "  \"generationConfig\": {\n" +
+            "    \"responseMimeType\": \"application/json\",\n" +
+            "    \"responseSchema\": {\n" +
+            "      \"type\": \"OBJECT\",\n" +
+            "      \"properties\": {\n" +
+            "        \"overallScore\": { \"type\": \"NUMBER\" },\n" +
+            "        \"strength1\": { \"type\": \"STRING\" },\n" +
+            "        \"strength2\": { \"type\": \"STRING\" },\n" +
+            "        \"improvement1\": { \"type\": \"STRING\" },\n" +
+            "        \"improvement2\": { \"type\": \"STRING\" },\n" +
+            "        \"starSituation\": { \"type\": \"STRING\" },\n" +
+            "        \"starTask\": { \"type\": \"STRING\" },\n" +
+            "        \"starAction\": { \"type\": \"STRING\" },\n" +
+            "        \"starResult\": { \"type\": \"STRING\" },\n" +
+            "        \"gesture\": { \"type\": \"STRING\" },\n" +
+            "        \"followUpQuestion\": { \"type\": \"STRING\" }\n" +
+            "      },\n" +
+            "      \"required\": [\n" +
+            "        \"overallScore\",\n" +
+            "        \"strength1\",\n" +
+            "        \"strength2\",\n" +
+            "        \"improvement1\",\n" +
+            "        \"improvement2\",\n" +
+            "        \"starSituation\",\n" +
+            "        \"starTask\",\n" +
+            "        \"starAction\",\n" +
+            "        \"starResult\",\n" +
+            "        \"gesture\",\n" +
+            "        \"followUpQuestion\"\n" +
+            "      ]\n" +
+            "    },\n" +
+            "    \"thinkingConfig\": {\n" +
+            "      \"thinkingBudget\": 0\n" +
+            "    },\n" +
+            "    \"temperature\": 0.2,\n" +
+            "    \"maxOutputTokens\": 2048\n" +
+            "  }\n" +
+            "}";
+    }
+
+    private string EscapeJsonString(string value)
+    {
+        if (value == null)
+        {
+            return "";
+        }
+
+        return value
+            .Replace("\\", "\\\\")
+            .Replace("\"", "\\\"")
+            .Replace("\n", "\\n")
+            .Replace("\r", "\\r")
+            .Replace("\t", "\\t");
+    }
+
+    private string CleanJson(string text)
+    {
+        if (text == null)
+        {
+            return "";
+        }
+
+        text = text.Trim();
+
+        text = text.Replace("```json", "");
+        text = text.Replace("```", "");
+        text = text.Trim();
+
+        int firstBrace = text.IndexOf('{');
+        int lastBrace = text.LastIndexOf('}');
+
+        if (firstBrace >= 0 && lastBrace >= 0 && lastBrace > firstBrace)
+        {
+            return text.Substring(firstBrace, lastBrace - firstBrace + 1);
+        }
+
+        return text;
+    }
+
+    private string FormatFeedback(CoachFeedback feedback)
+    {
+        return
+            "Score: " + feedback.overallScore.ToString("0.#") + "/10\n\n" +
+
+            "Strengths:\n" +
+            "- " + feedback.strength1 + "\n" +
+            "- " + feedback.strength2 + "\n\n" +
+
+            "Improvements:\n" +
+            "- " + feedback.improvement1 + "\n" +
+            "- " + feedback.improvement2 + "\n\n" +
+
+            "STAR Feedback:\n" +
+            "Situation: " + feedback.starSituation + "\n" +
+            "Task: " + feedback.starTask + "\n" +
+            "Action: " + feedback.starAction + "\n" +
+            "Result: " + feedback.starResult + "\n\n" +
+
+            "Gesture: " + feedback.gesture + "\n\n" +
+
+            "Follow-up Question:\n" + feedback.followUpQuestion;
+    }
+
+    private void TriggerAvatarGesture(string gesture)
+    {
+        if (avatarAnimator == null)
+        {
+            Debug.Log("No avatar animator assigned. Gesture would be: " + gesture);
+            return;
+        }
+
+        switch (gesture)
+        {
+            case "talking":
+                avatarAnimator.SetTrigger("Talk");
+                break;
+
+            case "nod":
+                avatarAnimator.SetTrigger("Nod");
+                break;
+
+            case "think":
+                avatarAnimator.SetTrigger("Think");
+                break;
+
+            case "point":
+                avatarAnimator.SetTrigger("Point");
+                break;
+
+            case "clap":
+                avatarAnimator.SetTrigger("Clap");
+                break;
+
+            case "thumbs_up":
+                avatarAnimator.SetTrigger("ThumbsUp");
+                break;
+
+            case "encourage":
+                avatarAnimator.SetTrigger("Encourage");
+                break;
+
+            default:
+                Debug.LogWarning("Unknown gesture from Gemini: " + gesture + ". Falling back to Talk.");
+                avatarAnimator.SetTrigger("Talk");
+                break;
+        }
+    }
+
+    private void ShowOutput(string message)
+    {
+        if (outputText != null)
+        {
+            outputText.text = message;
+        }
+
+        Debug.Log(message);
+    }
+
+    private bool IsBlank(string value)
+    {
+        return string.IsNullOrEmpty(value) || value.Trim().Length == 0;
+    }
+}
+
+[Serializable]
+public class GeminiApiResponse
+{
+    public GeminiCandidate[] candidates;
+}
+
+[Serializable]
+public class GeminiCandidate
+{
+    public GeminiContent content;
+    public string finishReason;
+}
+
+[Serializable]
+public class GeminiContent
+{
+    public GeminiPart[] parts;
+    public string role;
+}
+
+[Serializable]
+public class GeminiPart
+{
+    public string text;
+    public bool thought;
+    public string thoughtSignature;
+}
+
+[Serializable]
+public class CoachFeedback
+{
+    public float overallScore;
+
+    public string strength1;
+    public string strength2;
+
+    public string improvement1;
+    public string improvement2;
+
+    public string starSituation;
+    public string starTask;
+    public string starAction;
+    public string starResult;
+
+    public string gesture;
+    public string followUpQuestion;
+}
