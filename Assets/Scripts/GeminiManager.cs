@@ -16,10 +16,14 @@ public class GeminiManager : MonoBehaviour
     // Manually set this field in the Inspector to gemini-2.5-flash.
     [SerializeField] private string model = "gemini-2.5-flash";
 
+    [Header("Debug")]
+    [SerializeField] private bool verboseLogging = false;
+
     [Header("UI References")]
     [SerializeField] private TMP_InputField answerInput;
     [SerializeField] private TMP_Text outputText;
     [SerializeField] private Button submitButton;
+    [SerializeField] private WhiteboardController outputWhiteboard;
 
     [Header("Optional Avatar Animator")]
     [SerializeField] private Animator avatarAnimator;
@@ -28,6 +32,10 @@ public class GeminiManager : MonoBehaviour
     [TextArea(2, 4)]
     [SerializeField] private string interviewQuestion =
         "Tell me about a time you worked through a team conflict.";
+
+    private string lastSubmittedAnswer = "";
+    private Coroutine talkingPulse;
+    private Coroutine noddingPulse;
 
     private void Start()
     {
@@ -38,11 +46,7 @@ public class GeminiManager : MonoBehaviour
             submitButton.onClick.AddListener(OnSubmitClicked);
         }
 
-        ShowOutput(
-            "Gemini test ready.\n\nQuestion:\n" +
-            interviewQuestion +
-            "\n\nType an answer, then press Send to Gemini."
-        );
+        ShowOutput(GetReadyMessage());
     }
 
     private void OnSubmitClicked()
@@ -54,6 +58,11 @@ public class GeminiManager : MonoBehaviour
         }
 
         StartCoroutine(SendAnswerToGemini(answerInput.text));
+    }
+
+    public void SubmitAnswer(string userAnswer)
+    {
+        StartCoroutine(SendAnswerToGemini(userAnswer));
     }
 
     public IEnumerator SendAnswerToGemini(string userAnswer)
@@ -70,7 +79,8 @@ public class GeminiManager : MonoBehaviour
             yield break;
         }
 
-        ShowOutput("Sending answer to Gemini...");
+        lastSubmittedAnswer = userAnswer.Trim();
+        ShowOutput("Transcript:\n" + lastSubmittedAnswer + "\n\nSending answer to Gemini...");
 
         string prompt = BuildInterviewCoachPrompt(interviewQuestion, userAnswer);
         string requestJson = BuildRequestJson(prompt);
@@ -87,7 +97,10 @@ public class GeminiManager : MonoBehaviour
             request.SetRequestHeader("Content-Type", "application/json");
             request.SetRequestHeader("x-goog-api-key", apiKey);
 
-            Debug.Log("Sending Gemini Request JSON:\n" + requestJson);
+            if (verboseLogging)
+            {
+                Debug.Log("Sending Gemini Request JSON:\n" + requestJson);
+            }
 
             yield return request.SendWebRequest();
 
@@ -95,7 +108,12 @@ public class GeminiManager : MonoBehaviour
 
             if (request.result != UnityWebRequest.Result.Success)
             {
-                Debug.LogError("Gemini API Error:\n" + rawResponse);
+                Debug.LogError("Gemini request failed. HTTP Code: " + request.responseCode + ", Unity Error: " + request.error);
+
+                if (verboseLogging)
+                {
+                    Debug.Log("Gemini API Error Response:\n" + rawResponse);
+                }
 
                 ShowOutput(
                     "Gemini request failed.\n\n" +
@@ -107,7 +125,10 @@ public class GeminiManager : MonoBehaviour
                 yield break;
             }
 
-            Debug.Log("Raw Gemini API Response:\n" + rawResponse);
+            if (verboseLogging)
+            {
+                Debug.Log("Raw Gemini API Response:\n" + rawResponse);
+            }
 
             try
             {
@@ -125,9 +146,7 @@ public class GeminiManager : MonoBehaviour
                 ShowOutput(
                     "Gemini responded, but Unity could not parse the response.\n\n" +
                     "Error:\n" + e.Message + "\n\n" +
-                    "Check the Console for:\n" +
-                    "1. Raw Gemini API Response\n" +
-                    "2. Clean Feedback JSON"
+                    "Enable verbose logging on GeminiManager to inspect raw Gemini JSON."
                 );
             }
         }
@@ -184,7 +203,10 @@ public class GeminiManager : MonoBehaviour
 
         feedbackJson = CleanJson(feedbackJson);
 
-        Debug.Log("Clean Feedback JSON:\n" + feedbackJson);
+        if (verboseLogging)
+        {
+            Debug.Log("Clean Feedback JSON:\n" + feedbackJson);
+        }
 
         if (!feedbackJson.Trim().StartsWith("{") || !feedbackJson.Trim().EndsWith("}"))
         {
@@ -347,8 +369,9 @@ public class GeminiManager : MonoBehaviour
     {
         return
             "You are an interview coach inside a VR/MR interview practice app.\n\n" +
-            "Analyze the user's interview answer.\n\n" +
-            "Return only JSON using the required schema. Keep every field short.\n\n" +
+            "Analyze the user's interview answer for the STAR method.\n\n" +
+            "Return only JSON using the required schema. The result will be shown on a small VR whiteboard, so keep it concise.\n" +
+            "Each string field must be one short phrase or sentence, 12 words maximum. Do not use markdown.\n\n" +
 
             "Allowed gesture values:\n" +
             "talking, nod, think, point, clap, thumbs_up, encourage\n\n" +
@@ -414,7 +437,7 @@ public class GeminiManager : MonoBehaviour
             "      \"thinkingBudget\": 0\n" +
             "    },\n" +
             "    \"temperature\": 0.2,\n" +
-            "    \"maxOutputTokens\": 2048\n" +
+            "    \"maxOutputTokens\": 768\n" +
             "  }\n" +
             "}";
     }
@@ -460,26 +483,29 @@ public class GeminiManager : MonoBehaviour
 
     private string FormatFeedback(CoachFeedback feedback)
     {
+        string transcriptSection = IsBlank(lastSubmittedAnswer)
+            ? ""
+            : "Transcript: " + Shorten(lastSubmittedAnswer, 140) + "\n\n";
+
         return
+            transcriptSection +
             "Score: " + feedback.overallScore.ToString("0.#") + "/10\n\n" +
 
-            "Strengths:\n" +
-            "- " + feedback.strength1 + "\n" +
-            "- " + feedback.strength2 + "\n\n" +
+            "Good:\n" +
+            "- " + Shorten(feedback.strength1, 70) + "\n" +
+            "- " + Shorten(feedback.strength2, 70) + "\n\n" +
 
-            "Improvements:\n" +
-            "- " + feedback.improvement1 + "\n" +
-            "- " + feedback.improvement2 + "\n\n" +
+            "Improve:\n" +
+            "- " + Shorten(feedback.improvement1, 70) + "\n" +
+            "- " + Shorten(feedback.improvement2, 70) + "\n\n" +
 
-            "STAR Feedback:\n" +
-            "Situation: " + feedback.starSituation + "\n" +
-            "Task: " + feedback.starTask + "\n" +
-            "Action: " + feedback.starAction + "\n" +
-            "Result: " + feedback.starResult + "\n\n" +
+            "STAR:\n" +
+            "S: " + Shorten(feedback.starSituation, 75) + "\n" +
+            "T: " + Shorten(feedback.starTask, 75) + "\n" +
+            "A: " + Shorten(feedback.starAction, 75) + "\n" +
+            "R: " + Shorten(feedback.starResult, 75) + "\n\n" +
 
-            "Gesture: " + feedback.gesture + "\n\n" +
-
-            "Follow-up Question:\n" + feedback.followUpQuestion;
+            "Follow-up:\n" + Shorten(feedback.followUpQuestion, 100);
     }
 
     private void TriggerAvatarGesture(string gesture)
@@ -493,53 +519,120 @@ public class GeminiManager : MonoBehaviour
         switch (gesture)
         {
             case "talking":
-                avatarAnimator.SetTrigger("Talk");
+                PulseAnimatorBool("talking", 2f, ref talkingPulse);
                 break;
 
             case "nod":
-                avatarAnimator.SetTrigger("Nod");
+                PulseAnimatorBool("nodding", 1.25f, ref noddingPulse);
                 break;
 
             case "think":
-                avatarAnimator.SetTrigger("Think");
+                PulseAnimatorBool("talking", 1.25f, ref talkingPulse);
                 break;
 
             case "point":
-                avatarAnimator.SetTrigger("Point");
+                PulseAnimatorBool("nodding", 1.25f, ref noddingPulse);
                 break;
 
             case "clap":
-                avatarAnimator.SetTrigger("Clap");
+                PulseAnimatorBool("nodding", 1.25f, ref noddingPulse);
                 break;
 
             case "thumbs_up":
-                avatarAnimator.SetTrigger("ThumbsUp");
+                PulseAnimatorBool("nodding", 1.25f, ref noddingPulse);
                 break;
 
             case "encourage":
-                avatarAnimator.SetTrigger("Encourage");
+                PulseAnimatorBool("talking", 1.5f, ref talkingPulse);
+                PulseAnimatorBool("nodding", 1.25f, ref noddingPulse);
                 break;
 
             default:
-                Debug.LogWarning("Unknown gesture from Gemini: " + gesture + ". Falling back to Talk.");
-                avatarAnimator.SetTrigger("Talk");
+                Debug.LogWarning("Unknown gesture from Gemini: " + gesture + ". Falling back to talking.");
+                PulseAnimatorBool("talking", 1.5f, ref talkingPulse);
                 break;
         }
     }
 
+    private void PulseAnimatorBool(string parameterName, float duration, ref Coroutine activePulse)
+    {
+        if (!HasAnimatorParameter(parameterName))
+        {
+            if (verboseLogging)
+            {
+                Debug.LogWarning("Animator is missing parameter: " + parameterName);
+            }
+
+            return;
+        }
+
+        if (activePulse != null)
+        {
+            StopCoroutine(activePulse);
+        }
+
+        activePulse = StartCoroutine(PulseAnimatorBoolRoutine(parameterName, duration));
+    }
+
+    private IEnumerator PulseAnimatorBoolRoutine(string parameterName, float duration)
+    {
+        avatarAnimator.SetBool(parameterName, true);
+        yield return new WaitForSeconds(duration);
+        avatarAnimator.SetBool(parameterName, false);
+    }
+
+    private bool HasAnimatorParameter(string parameterName)
+    {
+        foreach (AnimatorControllerParameter parameter in avatarAnimator.parameters)
+        {
+            if (parameter.name == parameterName)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private void ShowOutput(string message)
     {
+        if (outputWhiteboard != null)
+        {
+            outputWhiteboard.SetResponse(message);
+        }
+
         if (outputText != null)
         {
             outputText.text = message;
         }
 
-        Debug.Log(message);
+        if (verboseLogging)
+        {
+            Debug.Log(message);
+        }
+    }
+
+    private string GetReadyMessage()
+    {
+        return
+            "Interview Coach\n\nQuestion:\n" +
+            interviewQuestion +
+            "\n\nPress A on the controller or R on the keyboard to start recording. Press again to stop.";
     }
 
     private bool IsBlank(string value)
     {
         return string.IsNullOrEmpty(value) || value.Trim().Length == 0;
+    }
+
+    private string Shorten(string value, int maxCharacters)
+    {
+        if (IsBlank(value) || value.Length <= maxCharacters)
+        {
+            return value;
+        }
+
+        return value.Substring(0, Mathf.Max(0, maxCharacters - 3)).TrimEnd() + "...";
     }
 }
 
