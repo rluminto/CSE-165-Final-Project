@@ -8,9 +8,6 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/FinalProject.unity
     guid: 4613411be07ac4c4cb1b094699ade18a
-  - enabled: 0
-    path: Assets/GeminiTestScene.unity
-    guid: 89b2ad815d0f968478fde7b671a8c639
   m_configObjects:
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 289c1b55c9541489481df5cc06664110, type: 3}
     com.unity.xr.management.loader_settings: {fileID: 11400000, guid: 83b4744f1b20e434fb60ff13dd8226e7, type: 2}

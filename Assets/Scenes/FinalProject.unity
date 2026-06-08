@@ -130,6 +130,7 @@ GameObject:
   - component: {fileID: 3000000001}
   - component: {fileID: 3000000002}
   - component: {fileID: 3000000003}
+  - component: {fileID: 3000000004}
   m_Layer: 0
   m_Name: InterviewInteractionManager
   m_TagString: Untagged
@@ -166,6 +167,8 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::GeminiManager
   model: gemini-2.5-flash
   verboseLogging: 0
+  maxFeedbackRetries: 2
+  retryDelaySeconds: 1.5
   answerInput: {fileID: 0}
   outputText: {fileID: 180311755}
   submitButton: {fileID: 0}
@@ -199,6 +202,38 @@ MonoBehaviour:
   feedbackGeminiManager: {fileID: 3000000002}
   sendTranscriptToFeedbackGemini: 1
   verboseLogging: 0
+--- !u!114 &3000000004
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3000000000}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 64e8b7a4c02f4b34b9d79551e0ac0d2a, type: 3}
+  m_Name:
+  m_EditorClassIdentifier: Assembly-CSharp::InterviewExperienceController
+  geminiManager: {fileID: 3000000002}
+  speechToTextManager: {fileID: 3000000003}
+  whiteboard: {fileID: 1742605342}
+  attachControlsToWhiteboard: 1
+  controlPanelPosition: {x: 1.18, y: 1.2, z: -0.52}
+  controlPanelLocalPosition: {x: 0, y: -0.94, z: -0.56}
+  controlPanelLocalEulerAngles: {x: 0, y: 0, z: 0}
+  hideLegacyPageButtons: 1
+  tuneWhiteboardTextFrame: 1
+  addWhiteboardMoveHandle: 1
+  addWhiteboardPageIndicator: 1
+  whiteboardSurfaceScale: {x: 2.35, y: 1.25, z: 0.053}
+  whiteboardTextFrameSize: {x: 43, y: 17}
+  polishGeneratedMaterials: 1
+  enableDesktopTesting: 1
+  desktopStartPosition: {x: 0, y: 1.35, z: -2.35}
+  desktopStartYaw: 0
+  desktopMoveSpeed: 2.2
+  desktopFastMoveMultiplier: 2
+  desktopLookSpeed: 0.12
 --- !u!1 &27324059
 GameObject:
   m_ObjectHideFlags: 0
@@ -547,7 +582,7 @@ Transform:
   serializedVersion: 2
   m_LocalRotation: {x: -0, y: 0.051138043, z: -0, w: 0.9986916}
   m_LocalPosition: {x: -1.796139, y: 2, z: -4.2537823}
-  m_LocalScale: {x: 1.8, y: 1, z: 0.053}
+  m_LocalScale: {x: 2.35, y: 1.25, z: 0.053}
   m_ConstrainProportionsScale: 0
   m_Children:
   - {fileID: 2063450197}
@@ -805,7 +840,7 @@ RectTransform:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 180311754}
   m_LocalRotation: {x: -0, y: -0, z: -0, w: 1}
-  m_LocalPosition: {x: 0, y: 0, z: -0.8}
+  m_LocalPosition: {x: 0, y: 0.05, z: -0.8}
   m_LocalScale: {x: 0.02777778, y: 0.05, z: 0.9433962}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -814,7 +849,7 @@ RectTransform:
   m_AnchorMin: {x: 0.5, y: 0.5}
   m_AnchorMax: {x: 0.5, y: 0.5}
   m_AnchoredPosition: {x: 0, y: 0}
-  m_SizeDelta: {x: 35, y: 20}
+  m_SizeDelta: {x: 35, y: 17}
   m_Pivot: {x: 0.5, y: 0.5}
 --- !u!1 &322995601
 GameObject:
@@ -2459,8 +2494,15 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::WhiteboardController
   displayText: {fileID: 180311755}
-  charactersPerPage: 420
   allowKeyboardPaging: 1
+  allowMouseWheelPaging: 1
+  dragScrollThreshold: 0.14
+  mouseWheelDeadZone: 0.01
+  pageInputCooldownSeconds: 0.22
+  configureTextForVr: 1
+  vrFontSize: 17.5
+  maxCharactersPerLine: 38
+  maxLinesPerPage: 7
 --- !u!1 &1834734472
 GameObject:
   m_ObjectHideFlags: 0

@@ -50,6 +50,9 @@ public class SpeechToTextManager : MonoBehaviour
     private bool isTranscribing;
     private string latestTranscript = "";
 
+    public bool IsRecording => isRecording;
+    public bool IsTranscribing => isTranscribing;
+
     private void Start()
     {
         if (IsBlank(apiKey))
@@ -132,7 +135,7 @@ public class SpeechToTextManager : MonoBehaviour
         isRecording = true;
         SetButtons(startEnabled: false, stopEnabled: true);
         ShowTranscript("");
-        ShowStatus("Recording. Speak your answer, then press A or R again to stop.");
+        ShowStatus("Listening...\nAnswer naturally, then press Record again.");
     }
 
     public void StopRecordingAndTranscribe()
@@ -167,7 +170,7 @@ public class SpeechToTextManager : MonoBehaviour
     private IEnumerator SendAudioToGeminiForTranscript(byte[] wavBytes)
     {
         isTranscribing = true;
-        ShowStatus("Transcribing speech with Gemini...");
+        ShowStatus("Transcribing...");
 
         string base64Audio = Convert.ToBase64String(wavBytes);
         string requestJson = BuildTranscriptionRequestJson(base64Audio);
@@ -181,7 +184,7 @@ public class SpeechToTextManager : MonoBehaviour
         {
             if (attempt > 1)
             {
-                ShowStatus("Gemini speech-to-text is busy. Retrying " + attempt + "/" + (maxTranscriptRetries + 1) + "...");
+                ShowStatus("Transcribing...\nRetry " + attempt + "/" + (maxTranscriptRetries + 1));
             }
 
             using (UnityWebRequest request = new UnityWebRequest(url, UnityWebRequest.kHttpVerbPOST))
@@ -248,7 +251,7 @@ public class SpeechToTextManager : MonoBehaviour
         }
 
         ShowTranscript("Transcript:\n" + transcript);
-        ShowStatus("Transcript ready. Sending to interview coach...");
+        ShowStatus("Transcript ready.\nPreparing coaching...");
 
         if (sendTranscriptToFeedbackGemini && feedbackGeminiManager != null)
         {
