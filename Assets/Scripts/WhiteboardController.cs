@@ -7,85 +7,181 @@ public class WhiteboardController : MonoBehaviour
     [Header("References")]
     [SerializeField] private TMP_Text displayText;
 
-    [Header("Paging")]
-    [SerializeField] private int charactersPerPage = 750;
+    [Header("Scrolling")]
+    [SerializeField] private float dragScrollSensitivity = 10f;
+    [SerializeField] private float scrollSmoothing = 18f;
 
-    private List<string> pages = new();
-    private int currentPage = 0;
+    [Header("VR Readability")]
+    [SerializeField] private bool configureTextForVr = true;
+    [SerializeField] private float vrFontSize = 8.5f;
+    [SerializeField] private int maxCharactersPerLine = 50;
+    [SerializeField] private int maxLinesPerPage = 12;
 
-    public int CurrentPage => currentPage + 1;
-    public int TotalPages => pages.Count;
+    private readonly List<string> wrappedLines = new();
+    private float targetScrollLine;
+    private float displayedScrollLine;
+    private int renderedStartLine = -1;
 
-    public void SetResponse(string response)
+    private float MaxScrollLine => Mathf.Max(0, wrappedLines.Count - maxLinesPerPage);
+
+    public int CurrentPage => Mathf.Clamp(Mathf.RoundToInt(displayedScrollLine) + 1, 1, TotalPages);
+    public int TotalPages => Mathf.Max(1, Mathf.FloorToInt(MaxScrollLine) + 1);
+    public bool HasMultiplePages => MaxScrollLine > 0.01f;
+    public float ScrollProgress => MaxScrollLine <= 0.01f ? 0f : Mathf.Clamp01(displayedScrollLine / MaxScrollLine);
+    public float VisibleScrollFraction => wrappedLines.Count <= 0
+        ? 1f
+        : Mathf.Clamp01((float)maxLinesPerPage / wrappedLines.Count);
+
+    private void Awake()
     {
-        pages.Clear();
-        currentPage = 0;
+        ConfigureDisplayText();
+    }
 
-        if (string.IsNullOrEmpty(response))
+    private void Update()
+    {
+        if (Mathf.Abs(displayedScrollLine - targetScrollLine) <= 0.001f)
         {
-            displayText.text = "";
             return;
         }
 
-        SplitIntoPages(response);
-
-        ShowPage(0);
+        float t = 1f - Mathf.Exp(-scrollSmoothing * Time.deltaTime);
+        displayedScrollLine = Mathf.Lerp(displayedScrollLine, targetScrollLine, t);
+        RenderVisibleLines();
     }
 
-    private void SplitIntoPages(string text)
+    public void SetResponse(string response)
     {
-        int start = 0;
+        wrappedLines.Clear();
+        targetScrollLine = 0f;
+        displayedScrollLine = 0f;
+        renderedStartLine = -1;
 
-        while (start < text.Length)
+        if (string.IsNullOrEmpty(response))
         {
-            int length = Mathf.Min(charactersPerPage,
-                text.Length - start);
-
-            int end = start + length;
-
-            if (end < text.Length)
+            if (displayText != null)
             {
-                int lastSpace =
-                    text.LastIndexOf(' ', end - 1, length);
-
-                if (lastSpace > start)
-                {
-                    end = lastSpace;
-                }
+                displayText.text = "";
             }
 
-            pages.Add(
-                text.Substring(start, end - start)
-            );
-
-            start = end;
+            return;
         }
+
+        wrappedLines.AddRange(WrapTextForBoard(response));
+        if (wrappedLines.Count == 0)
+        {
+            wrappedLines.Add(response);
+        }
+
+        RenderVisibleLines(force: true);
+    }
+
+    public void ScrollByDragDelta(float localVerticalDelta)
+    {
+        if (!HasMultiplePages)
+        {
+            return;
+        }
+
+        targetScrollLine = Mathf.Clamp(
+            targetScrollLine + localVerticalDelta * dragScrollSensitivity,
+            0f,
+            MaxScrollLine);
+    }
+
+    public void ResetScrollGesture()
+    {
+        targetScrollLine = Mathf.Clamp(targetScrollLine, 0f, MaxScrollLine);
+    }
+
+    private List<string> WrapTextForBoard(string text)
+    {
+        List<string> lines = new();
+        string[] rawLines = text.Replace("\r", "").Split('\n');
+        int lineLimit = Mathf.Max(12, maxCharactersPerLine);
+
+        foreach (string rawLine in rawLines)
+        {
+            string remaining = rawLine.TrimEnd();
+
+            if (string.IsNullOrWhiteSpace(remaining))
+            {
+                lines.Add("");
+                continue;
+            }
+
+            while (remaining.Length > lineLimit)
+            {
+                int breakIndex = remaining.LastIndexOf(' ', lineLimit);
+
+                if (breakIndex <= 0)
+                {
+                    breakIndex = lineLimit;
+                }
+
+                lines.Add(remaining.Substring(0, breakIndex).TrimEnd());
+                remaining = remaining.Substring(breakIndex).TrimStart();
+            }
+
+            if (!string.IsNullOrEmpty(remaining))
+            {
+                lines.Add(remaining);
+            }
+        }
+
+        return lines;
     }
 
     public void NextPage()
     {
-        if (currentPage >= pages.Count - 1)
-            return;
-
-        currentPage++;
-
-        ShowPage(currentPage);
+        ScrollByLineDelta(maxLinesPerPage);
     }
 
     public void PreviousPage()
     {
-        if (currentPage <= 0)
-            return;
-
-        currentPage--;
-
-        ShowPage(currentPage);
+        ScrollByLineDelta(-maxLinesPerPage);
     }
 
-    private void ShowPage(int index)
+    private void ScrollByLineDelta(float lineDelta)
     {
-        displayText.text =
-            pages[index] +
-            $"\n\n<size=60%>Page {index + 1}/{pages.Count}</size>";
+        targetScrollLine = Mathf.Clamp(targetScrollLine + lineDelta, 0f, MaxScrollLine);
     }
+
+    private void ConfigureDisplayText()
+    {
+        if (!configureTextForVr || displayText == null)
+        {
+            return;
+        }
+
+        dragScrollSensitivity = Mathf.Max(1f, dragScrollSensitivity);
+        scrollSmoothing = Mathf.Max(1f, scrollSmoothing);
+        maxCharactersPerLine = Mathf.Clamp(maxCharactersPerLine, 12, 52);
+        maxLinesPerPage = Mathf.Clamp(maxLinesPerPage, 4, 12);
+
+        displayText.fontSize = vrFontSize;
+        displayText.alignment = TextAlignmentOptions.TopLeft;
+        displayText.textWrappingMode = TextWrappingModes.Normal;
+        displayText.overflowMode = TextOverflowModes.Truncate;
+        displayText.raycastTarget = false;
+    }
+
+    private void RenderVisibleLines(bool force = false)
+    {
+        if (displayText == null || wrappedLines.Count == 0)
+        {
+            return;
+        }
+
+        int startLine = Mathf.Clamp(Mathf.FloorToInt(displayedScrollLine), 0, Mathf.FloorToInt(MaxScrollLine));
+        if (!force && startLine == renderedStartLine)
+        {
+            return;
+        }
+
+        renderedStartLine = startLine;
+
+        int endLine = Mathf.Min(startLine + maxLinesPerPage, wrappedLines.Count);
+        displayText.text = string.Join("\n", wrappedLines.GetRange(startLine, endLine - startLine));
+    }
+
 }

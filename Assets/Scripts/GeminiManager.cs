@@ -11,23 +11,37 @@ public class GeminiManager : MonoBehaviour
 {
     private string apiKey = "";
 
-    // IMPORTANT:
-    // If this component already exists in your scene, Unity may keep the old Inspector value.
-    // Manually set this field in the Inspector to gemini-2.5-flash.
-    [SerializeField] private string model = "gemini-2.5-flash";
+    [SerializeField] private string model = "gemini-3.5-flash";
+    [SerializeField] private string[] fallbackModels = { "gemini-2.5-flash" };
+
+    [Header("Debug")]
+    [SerializeField] private bool verboseLogging = false;
+
+    [Header("Reliability")]
+    [SerializeField] private int maxFeedbackRetries = 2;
+    [SerializeField] private float retryDelaySeconds = 1.5f;
+    [SerializeField] private int requestTimeoutSeconds = 45;
 
     [Header("UI References")]
     [SerializeField] private TMP_InputField answerInput;
     [SerializeField] private TMP_Text outputText;
     [SerializeField] private Button submitButton;
+    [SerializeField] private WhiteboardController outputWhiteboard;
 
     [Header("Optional Avatar Animator")]
     [SerializeField] private Animator avatarAnimator;
 
-    [Header("Test Question")]
+    [Header("Interview Question")]
     [TextArea(2, 4)]
     [SerializeField] private string interviewQuestion =
         "Tell me about a time you worked through a team conflict.";
+
+    private string lastSubmittedAnswer = "";
+    private Coroutine talkingPulse;
+    private Coroutine noddingPulse;
+    private bool isProcessingFeedback;
+
+    public bool IsProcessingFeedback => isProcessingFeedback;
 
     private void Start()
     {
@@ -38,11 +52,7 @@ public class GeminiManager : MonoBehaviour
             submitButton.onClick.AddListener(OnSubmitClicked);
         }
 
-        ShowOutput(
-            "Gemini test ready.\n\nQuestion:\n" +
-            interviewQuestion +
-            "\n\nType an answer, then press Send to Gemini."
-        );
+        ShowOutput(GetReadyMessage());
     }
 
     private void OnSubmitClicked()
@@ -56,81 +66,214 @@ public class GeminiManager : MonoBehaviour
         StartCoroutine(SendAnswerToGemini(answerInput.text));
     }
 
+    public void SubmitAnswer(string userAnswer)
+    {
+        StartCoroutine(SendAnswerToGemini(userAnswer));
+    }
+
+    public string CurrentInterviewQuestion => interviewQuestion;
+
+    public void SetInterviewQuestion(string question)
+    {
+        if (IsBlank(question))
+        {
+            return;
+        }
+
+        interviewQuestion = question.Trim();
+        ShowOutput(GetReadyMessage());
+    }
+
+    public void ShowSampleFeedback(string transcript)
+    {
+        isProcessingFeedback = false;
+        lastSubmittedAnswer = IsBlank(transcript)
+            ? "I worked with a teammate who was blocked, clarified the task, split the work, and helped us finish on time."
+            : transcript.Trim();
+
+        CoachFeedback feedback = new CoachFeedback
+        {
+            overallScore = 8,
+            strength1 = "Clear team context and collaborative action.",
+            strength2 = "Shows communication and initiative.",
+            improvement1 = "Add one measurable result.",
+            improvement2 = "Name your exact responsibility earlier.",
+            starSituation = "Team project had a blocked teammate.",
+            starTask = "Keep the group aligned and moving.",
+            starAction = "Reached out, clarified work, and divided tasks.",
+            starResult = "Team finished, but add a stronger metric.",
+            gesture = "encourage",
+            followUpQuestion = "What specific outcome proved your approach worked?"
+        };
+
+        ShowOutput(FormatFeedback(feedback));
+        TriggerAvatarGesture(feedback.gesture);
+    }
+
     public IEnumerator SendAnswerToGemini(string userAnswer)
     {
+        isProcessingFeedback = true;
+
         if (IsBlank(apiKey))
         {
             ShowOutput("Missing Gemini API key. Copy .env.example to .env and add GEMINI_API_KEY.");
+            isProcessingFeedback = false;
             yield break;
         }
 
         if (IsBlank(userAnswer))
         {
-            ShowOutput("Type a test interview answer first.");
+            ShowOutput("Enter an interview answer first.");
+            isProcessingFeedback = false;
             yield break;
         }
 
-        ShowOutput("Sending answer to Gemini...");
+        lastSubmittedAnswer = userAnswer.Trim();
+        ShowOutput("Transcript:\n" + lastSubmittedAnswer + "\n\nSending answer to Gemini...");
 
         string prompt = BuildInterviewCoachPrompt(interviewQuestion, userAnswer);
         string requestJson = BuildRequestJson(prompt);
 
-        string url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent";
+        string rawResponse = "";
+        long responseCode = 0;
+        string requestError = "";
+        bool requestSucceeded = false;
 
-        using (UnityWebRequest request = new UnityWebRequest(url, "POST"))
+        foreach (string modelName in BuildFeedbackModelList())
         {
-            byte[] bodyRaw = Encoding.UTF8.GetBytes(requestJson);
+            string url = "https://generativelanguage.googleapis.com/v1beta/models/" + modelName + ":generateContent";
 
-            request.uploadHandler = new UploadHandlerRaw(bodyRaw);
-            request.downloadHandler = new DownloadHandlerBuffer();
-
-            request.SetRequestHeader("Content-Type", "application/json");
-            request.SetRequestHeader("x-goog-api-key", apiKey);
-
-            Debug.Log("Sending Gemini Request JSON:\n" + requestJson);
-
-            yield return request.SendWebRequest();
-
-            string rawResponse = request.downloadHandler != null ? request.downloadHandler.text : "";
-
-            if (request.result != UnityWebRequest.Result.Success)
+            for (int attempt = 1; attempt <= maxFeedbackRetries + 1; attempt++)
             {
-                Debug.LogError("Gemini API Error:\n" + rawResponse);
+                using (UnityWebRequest request = new UnityWebRequest(url, "POST"))
+                {
+                    byte[] bodyRaw = Encoding.UTF8.GetBytes(requestJson);
 
-                ShowOutput(
-                    "Gemini request failed.\n\n" +
-                    "HTTP Code: " + request.responseCode + "\n" +
-                    "Unity Error: " + request.error + "\n\n" +
-                    "Check your API key and model name. Try model: gemini-2.5-flash."
-                );
+                    request.uploadHandler = new UploadHandlerRaw(bodyRaw);
+                    request.downloadHandler = new DownloadHandlerBuffer();
+                    request.timeout = requestTimeoutSeconds;
 
-                yield break;
+                    request.SetRequestHeader("Content-Type", "application/json");
+                    request.SetRequestHeader("x-goog-api-key", apiKey);
+
+                    if (verboseLogging)
+                    {
+                        Debug.Log("Sending Gemini Request JSON:\n" + requestJson);
+                    }
+
+                    yield return request.SendWebRequest();
+
+                    rawResponse = request.downloadHandler != null ? request.downloadHandler.text : "";
+                    responseCode = request.responseCode;
+                    requestError = request.error;
+
+                    if (request.result == UnityWebRequest.Result.Success)
+                    {
+                        model = modelName;
+                        requestSucceeded = true;
+                        break;
+                    }
+
+                    Debug.LogWarning(
+                        "Gemini feedback request failed on " + modelName +
+                        ". HTTP Code: " + responseCode +
+                        ", Unity Error: " + requestError);
+
+                    if (verboseLogging)
+                    {
+                        Debug.Log("Gemini API Error Response:\n" + rawResponse);
+                    }
+                }
+
+                if (IsRetryableGeminiError(responseCode) && attempt <= maxFeedbackRetries)
+                {
+                    ShowOutput("Gemini is busy. Retrying coaching feedback...");
+                    yield return new WaitForSeconds(retryDelaySeconds * attempt);
+                    continue;
+                }
+
+                break;
             }
 
-            Debug.Log("Raw Gemini API Response:\n" + rawResponse);
-
-            try
+            if (requestSucceeded)
             {
-                CoachFeedback feedback = ParseGeminiResponse(rawResponse);
-
-                ShowOutput(FormatFeedback(feedback));
-
-                TriggerAvatarGesture(feedback.gesture);
-            }
-            catch (Exception e)
-            {
-                Debug.LogError("Parsing failed:");
-                Debug.LogException(e);
-
-                ShowOutput(
-                    "Gemini responded, but Unity could not parse the response.\n\n" +
-                    "Error:\n" + e.Message + "\n\n" +
-                    "Check the Console for:\n" +
-                    "1. Raw Gemini API Response\n" +
-                    "2. Clean Feedback JSON"
-                );
+                break;
             }
         }
+
+        if (!requestSucceeded)
+        {
+            ShowOutput(
+                "Gemini coaching is temporarily unavailable.\n\n" +
+                "Use Preview for a local sample, or try Record again in a moment.\n\n" +
+                "HTTP " + responseCode + ": " + requestError
+            );
+
+            isProcessingFeedback = false;
+            yield break;
+        }
+
+        if (verboseLogging)
+        {
+            Debug.Log("Raw Gemini API Response:\n" + rawResponse);
+        }
+
+        try
+        {
+            CoachFeedback feedback = ParseGeminiResponse(rawResponse);
+
+            ShowOutput(FormatFeedback(feedback));
+
+            TriggerAvatarGesture(feedback.gesture);
+            isProcessingFeedback = false;
+        }
+        catch (Exception e)
+        {
+            Debug.LogError("Parsing failed:");
+            Debug.LogException(e);
+
+            ShowOutput(
+                "Gemini responded, but Unity could not parse the response.\n\n" +
+                "Use Preview for a local sample, or try Record again.\n\n" +
+                "Error:\n" + e.Message
+            );
+            isProcessingFeedback = false;
+        }
+    }
+
+    private string[] BuildFeedbackModelList()
+    {
+        var models = new System.Collections.Generic.List<string>();
+        AddModelIfUnique(models, model);
+
+        if (fallbackModels != null)
+        {
+            foreach (string fallbackModel in fallbackModels)
+            {
+                AddModelIfUnique(models, fallbackModel);
+            }
+        }
+
+        return models.ToArray();
+    }
+
+    private void AddModelIfUnique(System.Collections.Generic.List<string> models, string modelName)
+    {
+        if (IsBlank(modelName))
+        {
+            return;
+        }
+
+        string trimmedModel = modelName.Trim();
+        foreach (string existingModel in models)
+        {
+            if (string.Equals(existingModel, trimmedModel, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+        }
+
+        models.Add(trimmedModel);
     }
 
     private CoachFeedback ParseGeminiResponse(string rawResponse)
@@ -184,7 +327,10 @@ public class GeminiManager : MonoBehaviour
 
         feedbackJson = CleanJson(feedbackJson);
 
-        Debug.Log("Clean Feedback JSON:\n" + feedbackJson);
+        if (verboseLogging)
+        {
+            Debug.Log("Clean Feedback JSON:\n" + feedbackJson);
+        }
 
         if (!feedbackJson.Trim().StartsWith("{") || !feedbackJson.Trim().EndsWith("}"))
         {
@@ -347,8 +493,9 @@ public class GeminiManager : MonoBehaviour
     {
         return
             "You are an interview coach inside a VR/MR interview practice app.\n\n" +
-            "Analyze the user's interview answer.\n\n" +
-            "Return only JSON using the required schema. Keep every field short.\n\n" +
+            "Analyze the user's interview answer for the STAR method.\n\n" +
+            "Return only JSON using the required schema. The result will be shown on a small VR whiteboard, so keep it concise.\n" +
+            "Each string field must be one short phrase or sentence, 12 words maximum. Do not use markdown.\n\n" +
 
             "Allowed gesture values:\n" +
             "talking, nod, think, point, clap, thumbs_up, encourage\n\n" +
@@ -414,7 +561,7 @@ public class GeminiManager : MonoBehaviour
             "      \"thinkingBudget\": 0\n" +
             "    },\n" +
             "    \"temperature\": 0.2,\n" +
-            "    \"maxOutputTokens\": 2048\n" +
+            "    \"maxOutputTokens\": 768\n" +
             "  }\n" +
             "}";
     }
@@ -460,26 +607,35 @@ public class GeminiManager : MonoBehaviour
 
     private string FormatFeedback(CoachFeedback feedback)
     {
+        const int transcriptLimit = 140;
+        const int bulletLimit = 70;
+        const int starLimit = 75;
+        const int followUpLimit = 100;
+
+        string transcriptSection = IsBlank(lastSubmittedAnswer)
+            ? ""
+            : "Transcript\n" + Shorten(lastSubmittedAnswer, transcriptLimit) + "\n\n";
+
         return
-            "Score: " + feedback.overallScore.ToString("0.#") + "/10\n\n" +
+            "Coach Feedback\n\n" +
+            transcriptSection +
+            "Score  " + feedback.overallScore.ToString("0.#") + "/10\n\n" +
 
-            "Strengths:\n" +
-            "- " + feedback.strength1 + "\n" +
-            "- " + feedback.strength2 + "\n\n" +
+            "Good:\n" +
+            "- " + Shorten(feedback.strength1, bulletLimit) + "\n" +
+            "- " + Shorten(feedback.strength2, bulletLimit) + "\n\n" +
 
-            "Improvements:\n" +
-            "- " + feedback.improvement1 + "\n" +
-            "- " + feedback.improvement2 + "\n\n" +
+            "Improve:\n" +
+            "- " + Shorten(feedback.improvement1, bulletLimit) + "\n" +
+            "- " + Shorten(feedback.improvement2, bulletLimit) + "\n\n" +
 
-            "STAR Feedback:\n" +
-            "Situation: " + feedback.starSituation + "\n" +
-            "Task: " + feedback.starTask + "\n" +
-            "Action: " + feedback.starAction + "\n" +
-            "Result: " + feedback.starResult + "\n\n" +
+            "STAR:\n" +
+            "S: " + Shorten(feedback.starSituation, starLimit) + "\n" +
+            "T: " + Shorten(feedback.starTask, starLimit) + "\n" +
+            "A: " + Shorten(feedback.starAction, starLimit) + "\n" +
+            "R: " + Shorten(feedback.starResult, starLimit) + "\n\n" +
 
-            "Gesture: " + feedback.gesture + "\n\n" +
-
-            "Follow-up Question:\n" + feedback.followUpQuestion;
+            "Next Step:\n" + Shorten(feedback.followUpQuestion, followUpLimit);
     }
 
     private void TriggerAvatarGesture(string gesture)
@@ -493,53 +649,131 @@ public class GeminiManager : MonoBehaviour
         switch (gesture)
         {
             case "talking":
-                avatarAnimator.SetTrigger("Talk");
+                PulseAnimatorBool("talking", 2f, ref talkingPulse);
                 break;
 
             case "nod":
-                avatarAnimator.SetTrigger("Nod");
+                PulseAnimatorBool("nodding", 1.25f, ref noddingPulse);
                 break;
 
             case "think":
-                avatarAnimator.SetTrigger("Think");
+                PulseAnimatorBool("talking", 1.25f, ref talkingPulse);
                 break;
 
             case "point":
-                avatarAnimator.SetTrigger("Point");
+                PulseAnimatorBool("nodding", 1.25f, ref noddingPulse);
                 break;
 
             case "clap":
-                avatarAnimator.SetTrigger("Clap");
+                PulseAnimatorBool("nodding", 1.25f, ref noddingPulse);
                 break;
 
             case "thumbs_up":
-                avatarAnimator.SetTrigger("ThumbsUp");
+                PulseAnimatorBool("nodding", 1.25f, ref noddingPulse);
                 break;
 
             case "encourage":
-                avatarAnimator.SetTrigger("Encourage");
+                PulseAnimatorBool("talking", 1.5f, ref talkingPulse);
+                PulseAnimatorBool("nodding", 1.25f, ref noddingPulse);
                 break;
 
             default:
-                Debug.LogWarning("Unknown gesture from Gemini: " + gesture + ". Falling back to Talk.");
-                avatarAnimator.SetTrigger("Talk");
+                Debug.LogWarning("Unknown gesture from Gemini: " + gesture + ". Falling back to talking.");
+                PulseAnimatorBool("talking", 1.5f, ref talkingPulse);
                 break;
         }
     }
 
+    private void PulseAnimatorBool(string parameterName, float duration, ref Coroutine activePulse)
+    {
+        if (!HasAnimatorParameter(parameterName))
+        {
+            if (verboseLogging)
+            {
+                Debug.LogWarning("Animator is missing parameter: " + parameterName);
+            }
+
+            return;
+        }
+
+        if (activePulse != null)
+        {
+            StopCoroutine(activePulse);
+        }
+
+        activePulse = StartCoroutine(PulseAnimatorBoolRoutine(parameterName, duration));
+    }
+
+    private IEnumerator PulseAnimatorBoolRoutine(string parameterName, float duration)
+    {
+        avatarAnimator.SetBool(parameterName, true);
+        yield return new WaitForSeconds(duration);
+        avatarAnimator.SetBool(parameterName, false);
+    }
+
+    private bool HasAnimatorParameter(string parameterName)
+    {
+        foreach (AnimatorControllerParameter parameter in avatarAnimator.parameters)
+        {
+            if (parameter.name == parameterName)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsRetryableGeminiError(long responseCode)
+    {
+        return responseCode == 0 ||
+            responseCode == 408 ||
+            responseCode == 429 ||
+            responseCode == 500 ||
+            responseCode == 502 ||
+            responseCode == 503 ||
+            responseCode == 504;
+    }
+
     private void ShowOutput(string message)
     {
+        if (outputWhiteboard != null)
+        {
+            outputWhiteboard.SetResponse(message);
+        }
+
         if (outputText != null)
         {
             outputText.text = message;
         }
 
-        Debug.Log(message);
+        if (verboseLogging)
+        {
+            Debug.Log(message);
+        }
+    }
+
+    private string GetReadyMessage()
+    {
+        return
+            "Interview Coach\n\nQuestion:\n" +
+            interviewQuestion +
+            "\n\nRecord your answer aloud.";
     }
 
     private bool IsBlank(string value)
     {
         return string.IsNullOrEmpty(value) || value.Trim().Length == 0;
+    }
+
+    private string Shorten(string value, int maxCharacters)
+    {
+        if (IsBlank(value) || value.Length <= maxCharacters)
+        {
+            return value;
+        }
+
+        return value.Substring(0, Mathf.Max(0, maxCharacters - 3)).TrimEnd() + "...";
     }
 }
 
