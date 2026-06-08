@@ -27,9 +27,4 @@ public class NextButton : MonoBehaviour
             whiteboard.NextPage();
         }
     }
-
-    private void OnMouseDown()
-    {
-        Press();
-    }
 }

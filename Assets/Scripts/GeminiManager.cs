@@ -11,10 +11,8 @@ public class GeminiManager : MonoBehaviour
 {
     private string apiKey = "";
 
-    // IMPORTANT:
-    // If this component already exists in your scene, Unity may keep the old Inspector value.
-    // Manually set this field in the Inspector to gemini-2.5-flash.
-    [SerializeField] private string model = "gemini-2.5-flash";
+    [SerializeField] private string model = "gemini-3.5-flash";
+    [SerializeField] private string[] fallbackModels = { "gemini-2.5-flash" };
 
     [Header("Debug")]
     [SerializeField] private bool verboseLogging = false;
@@ -22,6 +20,7 @@ public class GeminiManager : MonoBehaviour
     [Header("Reliability")]
     [SerializeField] private int maxFeedbackRetries = 2;
     [SerializeField] private float retryDelaySeconds = 1.5f;
+    [SerializeField] private int requestTimeoutSeconds = 45;
 
     [Header("UI References")]
     [SerializeField] private TMP_InputField answerInput;
@@ -135,62 +134,74 @@ public class GeminiManager : MonoBehaviour
         string prompt = BuildInterviewCoachPrompt(interviewQuestion, userAnswer);
         string requestJson = BuildRequestJson(prompt);
 
-        string url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent";
-
         string rawResponse = "";
         long responseCode = 0;
         string requestError = "";
+        bool requestSucceeded = false;
 
-        for (int attempt = 1; attempt <= maxFeedbackRetries + 1; attempt++)
+        foreach (string modelName in BuildFeedbackModelList())
         {
-            using (UnityWebRequest request = new UnityWebRequest(url, "POST"))
+            string url = "https://generativelanguage.googleapis.com/v1beta/models/" + modelName + ":generateContent";
+
+            for (int attempt = 1; attempt <= maxFeedbackRetries + 1; attempt++)
             {
-                byte[] bodyRaw = Encoding.UTF8.GetBytes(requestJson);
-
-                request.uploadHandler = new UploadHandlerRaw(bodyRaw);
-                request.downloadHandler = new DownloadHandlerBuffer();
-
-                request.SetRequestHeader("Content-Type", "application/json");
-                request.SetRequestHeader("x-goog-api-key", apiKey);
-
-                if (verboseLogging)
+                using (UnityWebRequest request = new UnityWebRequest(url, "POST"))
                 {
-                    Debug.Log("Sending Gemini Request JSON:\n" + requestJson);
+                    byte[] bodyRaw = Encoding.UTF8.GetBytes(requestJson);
+
+                    request.uploadHandler = new UploadHandlerRaw(bodyRaw);
+                    request.downloadHandler = new DownloadHandlerBuffer();
+                    request.timeout = requestTimeoutSeconds;
+
+                    request.SetRequestHeader("Content-Type", "application/json");
+                    request.SetRequestHeader("x-goog-api-key", apiKey);
+
+                    if (verboseLogging)
+                    {
+                        Debug.Log("Sending Gemini Request JSON:\n" + requestJson);
+                    }
+
+                    yield return request.SendWebRequest();
+
+                    rawResponse = request.downloadHandler != null ? request.downloadHandler.text : "";
+                    responseCode = request.responseCode;
+                    requestError = request.error;
+
+                    if (request.result == UnityWebRequest.Result.Success)
+                    {
+                        model = modelName;
+                        requestSucceeded = true;
+                        break;
+                    }
+
+                    Debug.LogWarning(
+                        "Gemini feedback request failed on " + modelName +
+                        ". HTTP Code: " + responseCode +
+                        ", Unity Error: " + requestError);
+
+                    if (verboseLogging)
+                    {
+                        Debug.Log("Gemini API Error Response:\n" + rawResponse);
+                    }
                 }
 
-                yield return request.SendWebRequest();
-
-                rawResponse = request.downloadHandler != null ? request.downloadHandler.text : "";
-                responseCode = request.responseCode;
-                requestError = request.error;
-
-                if (request.result == UnityWebRequest.Result.Success)
+                if (IsRetryableGeminiError(responseCode) && attempt <= maxFeedbackRetries)
                 {
-                    break;
+                    ShowOutput("Gemini is busy. Retrying coaching feedback...");
+                    yield return new WaitForSeconds(retryDelaySeconds * attempt);
+                    continue;
                 }
 
-                Debug.LogError("Gemini request failed. HTTP Code: " + responseCode + ", Unity Error: " + requestError);
-
-                if (verboseLogging)
-                {
-                    Debug.Log("Gemini API Error Response:\n" + rawResponse);
-                }
+                break;
             }
 
-            if (IsRetryableGeminiError(responseCode) && attempt <= maxFeedbackRetries)
-            {
-                ShowOutput("Gemini is busy. Retrying coaching feedback...");
-                yield return new WaitForSeconds(retryDelaySeconds * attempt);
-                continue;
-            }
-
-            if (!IsRetryableGeminiError(responseCode) || attempt > maxFeedbackRetries)
+            if (requestSucceeded)
             {
                 break;
             }
         }
 
-        if (responseCode < 200 || responseCode >= 300)
+        if (!requestSucceeded)
         {
             ShowOutput(
                 "Gemini coaching is temporarily unavailable.\n\n" +
@@ -228,6 +239,41 @@ public class GeminiManager : MonoBehaviour
             );
             isProcessingFeedback = false;
         }
+    }
+
+    private string[] BuildFeedbackModelList()
+    {
+        var models = new System.Collections.Generic.List<string>();
+        AddModelIfUnique(models, model);
+
+        if (fallbackModels != null)
+        {
+            foreach (string fallbackModel in fallbackModels)
+            {
+                AddModelIfUnique(models, fallbackModel);
+            }
+        }
+
+        return models.ToArray();
+    }
+
+    private void AddModelIfUnique(System.Collections.Generic.List<string> models, string modelName)
+    {
+        if (IsBlank(modelName))
+        {
+            return;
+        }
+
+        string trimmedModel = modelName.Trim();
+        foreach (string existingModel in models)
+        {
+            if (string.Equals(existingModel, trimmedModel, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+        }
+
+        models.Add(trimmedModel);
     }
 
     private CoachFeedback ParseGeminiResponse(string rawResponse)
@@ -680,7 +726,9 @@ public class GeminiManager : MonoBehaviour
 
     private bool IsRetryableGeminiError(long responseCode)
     {
-        return responseCode == 429 ||
+        return responseCode == 0 ||
+            responseCode == 408 ||
+            responseCode == 429 ||
             responseCode == 500 ||
             responseCode == 502 ||
             responseCode == 503 ||

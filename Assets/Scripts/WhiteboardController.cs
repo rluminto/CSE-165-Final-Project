@@ -2,36 +2,35 @@ using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 
-#if ENABLE_INPUT_SYSTEM
-using UnityEngine.InputSystem;
-#endif
-
 public class WhiteboardController : MonoBehaviour
 {
     [Header("References")]
     [SerializeField] private TMP_Text displayText;
 
-    [Header("Paging")]
-    [SerializeField] private bool allowKeyboardPaging = true;
-    [SerializeField] private bool allowMouseWheelPaging = true;
-    [SerializeField] private float dragScrollThreshold = 0.14f;
-    [SerializeField] private float mouseWheelDeadZone = 0.01f;
-    [SerializeField] private float pageInputCooldownSeconds = 0.22f;
+    [Header("Scrolling")]
+    [SerializeField] private float dragScrollSensitivity = 10f;
+    [SerializeField] private float scrollSmoothing = 18f;
 
     [Header("VR Readability")]
     [SerializeField] private bool configureTextForVr = true;
-    [SerializeField] private float vrFontSize = 17.5f;
-    [SerializeField] private int maxCharactersPerLine = 38;
-    [SerializeField] private int maxLinesPerPage = 7;
+    [SerializeField] private float vrFontSize = 8.5f;
+    [SerializeField] private int maxCharactersPerLine = 50;
+    [SerializeField] private int maxLinesPerPage = 12;
 
-    private List<string> pages = new();
-    private int currentPage = 0;
-    private float dragScrollAccumulator;
-    private float nextPageInputTime;
+    private readonly List<string> wrappedLines = new();
+    private float targetScrollLine;
+    private float displayedScrollLine;
+    private int renderedStartLine = -1;
 
-    public int CurrentPage => currentPage + 1;
-    public int TotalPages => pages.Count;
-    public bool HasMultiplePages => pages.Count > 1;
+    private float MaxScrollLine => Mathf.Max(0, wrappedLines.Count - maxLinesPerPage);
+
+    public int CurrentPage => Mathf.Clamp(Mathf.RoundToInt(displayedScrollLine) + 1, 1, TotalPages);
+    public int TotalPages => Mathf.Max(1, Mathf.FloorToInt(MaxScrollLine) + 1);
+    public bool HasMultiplePages => MaxScrollLine > 0.01f;
+    public float ScrollProgress => MaxScrollLine <= 0.01f ? 0f : Mathf.Clamp01(displayedScrollLine / MaxScrollLine);
+    public float VisibleScrollFraction => wrappedLines.Count <= 0
+        ? 1f
+        : Mathf.Clamp01((float)maxLinesPerPage / wrappedLines.Count);
 
     private void Awake()
     {
@@ -40,35 +39,22 @@ public class WhiteboardController : MonoBehaviour
 
     private void Update()
     {
-        if (pages.Count <= 1)
+        if (Mathf.Abs(displayedScrollLine - targetScrollLine) <= 0.001f)
         {
             return;
         }
 
-        if (TryConsumeMouseWheelPage(out int mouseWheelDirection))
-        {
-            MovePageBy(mouseWheelDirection);
-        }
-
-        if (allowKeyboardPaging)
-        {
-            if (WasNextPressed())
-            {
-                NextPage();
-            }
-            else if (WasPreviousPressed())
-            {
-                PreviousPage();
-            }
-        }
+        float t = 1f - Mathf.Exp(-scrollSmoothing * Time.deltaTime);
+        displayedScrollLine = Mathf.Lerp(displayedScrollLine, targetScrollLine, t);
+        RenderVisibleLines();
     }
 
     public void SetResponse(string response)
     {
-        pages.Clear();
-        currentPage = 0;
-        dragScrollAccumulator = 0f;
-        nextPageInputTime = 0f;
+        wrappedLines.Clear();
+        targetScrollLine = 0f;
+        displayedScrollLine = 0f;
+        renderedStartLine = -1;
 
         if (string.IsNullOrEmpty(response))
         {
@@ -80,66 +66,31 @@ public class WhiteboardController : MonoBehaviour
             return;
         }
 
-        SplitIntoPages(response);
+        wrappedLines.AddRange(WrapTextForBoard(response));
+        if (wrappedLines.Count == 0)
+        {
+            wrappedLines.Add(response);
+        }
 
-        ShowPage(0);
+        RenderVisibleLines(force: true);
     }
 
     public void ScrollByDragDelta(float localVerticalDelta)
     {
-        if (pages.Count <= 1)
+        if (!HasMultiplePages)
         {
             return;
         }
 
-        if (Time.unscaledTime < nextPageInputTime)
-        {
-            return;
-        }
-
-        dragScrollAccumulator += localVerticalDelta;
-
-        if (dragScrollAccumulator >= dragScrollThreshold)
-        {
-            MovePageBy(1);
-            dragScrollAccumulator = 0f;
-            nextPageInputTime = Time.unscaledTime + pageInputCooldownSeconds;
-        }
-        else if (dragScrollAccumulator <= -dragScrollThreshold)
-        {
-            MovePageBy(-1);
-            dragScrollAccumulator = 0f;
-            nextPageInputTime = Time.unscaledTime + pageInputCooldownSeconds;
-        }
+        targetScrollLine = Mathf.Clamp(
+            targetScrollLine + localVerticalDelta * dragScrollSensitivity,
+            0f,
+            MaxScrollLine);
     }
 
     public void ResetScrollGesture()
     {
-        dragScrollAccumulator = 0f;
-    }
-
-    private void SplitIntoPages(string text)
-    {
-        List<string> wrappedLines = WrapTextForBoard(text);
-        List<string> currentPageLines = new();
-
-        foreach (string line in wrappedLines)
-        {
-            if (currentPageLines.Count >= maxLinesPerPage)
-            {
-                AddPage(currentPageLines);
-                currentPageLines.Clear();
-            }
-
-            currentPageLines.Add(line);
-        }
-
-        AddPage(currentPageLines);
-
-        if (pages.Count == 0)
-        {
-            pages.Add(text);
-        }
+        targetScrollLine = Mathf.Clamp(targetScrollLine, 0f, MaxScrollLine);
     }
 
     private List<string> WrapTextForBoard(string text)
@@ -180,87 +131,19 @@ public class WhiteboardController : MonoBehaviour
         return lines;
     }
 
-    private void AddPage(List<string> pageLines)
-    {
-        while (pageLines.Count > 0 && string.IsNullOrWhiteSpace(pageLines[0]))
-        {
-            pageLines.RemoveAt(0);
-        }
-
-        while (pageLines.Count > 0 && string.IsNullOrWhiteSpace(pageLines[pageLines.Count - 1]))
-        {
-            pageLines.RemoveAt(pageLines.Count - 1);
-        }
-
-        if (pageLines.Count > 0)
-        {
-            pages.Add(string.Join("\n", pageLines));
-        }
-    }
-
     public void NextPage()
     {
-        MovePageBy(1);
+        ScrollByLineDelta(maxLinesPerPage);
     }
 
     public void PreviousPage()
     {
-        MovePageBy(-1);
+        ScrollByLineDelta(-maxLinesPerPage);
     }
 
-    private bool MovePageBy(int pageDelta)
+    private void ScrollByLineDelta(float lineDelta)
     {
-        if (pages.Count == 0)
-        {
-            return false;
-        }
-
-        int targetPage = Mathf.Clamp(currentPage + pageDelta, 0, pages.Count - 1);
-
-        if (targetPage == currentPage)
-        {
-            return false;
-        }
-
-        currentPage = targetPage;
-        ShowPage(currentPage);
-        return true;
-    }
-
-    private bool TryConsumeMouseWheelPage(out int pageDelta)
-    {
-        pageDelta = 0;
-
-        if (!allowMouseWheelPaging)
-        {
-            return false;
-        }
-
-        float wheelDelta = ReadMouseWheelDelta();
-        if (Mathf.Abs(wheelDelta) < mouseWheelDeadZone)
-        {
-            return false;
-        }
-
-        if (Time.unscaledTime < nextPageInputTime)
-        {
-            return false;
-        }
-
-        pageDelta = wheelDelta < 0f ? 1 : -1;
-        nextPageInputTime = Time.unscaledTime + pageInputCooldownSeconds;
-        return true;
-    }
-
-    private float ReadMouseWheelDelta()
-    {
-#if ENABLE_INPUT_SYSTEM
-        return Mouse.current != null ? Mouse.current.scroll.ReadValue().y : 0f;
-#elif ENABLE_LEGACY_INPUT_MANAGER
-        return Input.mouseScrollDelta.y * 120f;
-#else
-        return 0f;
-#endif
+        targetScrollLine = Mathf.Clamp(targetScrollLine + lineDelta, 0f, MaxScrollLine);
     }
 
     private void ConfigureDisplayText()
@@ -270,62 +153,35 @@ public class WhiteboardController : MonoBehaviour
             return;
         }
 
-        dragScrollThreshold = Mathf.Max(0.12f, dragScrollThreshold);
-        mouseWheelDeadZone = Mathf.Max(0.001f, mouseWheelDeadZone);
-        pageInputCooldownSeconds = Mathf.Max(0.18f, pageInputCooldownSeconds);
-        maxCharactersPerLine = Mathf.Clamp(maxCharactersPerLine, 12, 38);
-        maxLinesPerPage = Mathf.Clamp(maxLinesPerPage, 4, 7);
+        dragScrollSensitivity = Mathf.Max(1f, dragScrollSensitivity);
+        scrollSmoothing = Mathf.Max(1f, scrollSmoothing);
+        maxCharactersPerLine = Mathf.Clamp(maxCharactersPerLine, 12, 52);
+        maxLinesPerPage = Mathf.Clamp(maxLinesPerPage, 4, 12);
 
         displayText.fontSize = vrFontSize;
         displayText.alignment = TextAlignmentOptions.TopLeft;
         displayText.textWrappingMode = TextWrappingModes.Normal;
         displayText.overflowMode = TextOverflowModes.Truncate;
+        displayText.raycastTarget = false;
     }
 
-    private void ShowPage(int index)
+    private void RenderVisibleLines(bool force = false)
     {
-        if (displayText == null || pages.Count == 0)
+        if (displayText == null || wrappedLines.Count == 0)
         {
             return;
         }
 
-        displayText.text =
-            pages[index] +
-            $"\n\n<size=60%>Page {index + 1}/{pages.Count}" +
-            (pages.Count > 1 ? " | Scroll or drag" : "") +
-            "</size>";
-    }
+        int startLine = Mathf.Clamp(Mathf.FloorToInt(displayedScrollLine), 0, Mathf.FloorToInt(MaxScrollLine));
+        if (!force && startLine == renderedStartLine)
+        {
+            return;
+        }
 
-    private bool WasNextPressed()
-    {
-#if ENABLE_INPUT_SYSTEM
-        return Keyboard.current != null &&
-            (Keyboard.current.rightArrowKey.wasPressedThisFrame ||
-             Keyboard.current.pageDownKey.wasPressedThisFrame ||
-             Keyboard.current.eKey.wasPressedThisFrame);
-#elif ENABLE_LEGACY_INPUT_MANAGER
-        return Input.GetKeyDown(KeyCode.RightArrow) ||
-            Input.GetKeyDown(KeyCode.PageDown) ||
-            Input.GetKeyDown(KeyCode.E);
-#else
-        return false;
-#endif
-    }
+        renderedStartLine = startLine;
 
-    private bool WasPreviousPressed()
-    {
-#if ENABLE_INPUT_SYSTEM
-        return Keyboard.current != null &&
-            (Keyboard.current.leftArrowKey.wasPressedThisFrame ||
-             Keyboard.current.pageUpKey.wasPressedThisFrame ||
-             Keyboard.current.qKey.wasPressedThisFrame);
-#elif ENABLE_LEGACY_INPUT_MANAGER
-        return Input.GetKeyDown(KeyCode.LeftArrow) ||
-            Input.GetKeyDown(KeyCode.PageUp) ||
-            Input.GetKeyDown(KeyCode.Q);
-#else
-        return false;
-#endif
+        int endLine = Mathf.Min(startLine + maxLinesPerPage, wrappedLines.Count);
+        displayText.text = string.Join("\n", wrappedLines.GetRange(startLine, endLine - startLine));
     }
 
 }

@@ -27,11 +27,6 @@ public class PrevButton : MonoBehaviour
             whiteboard.PreviousPage();
         }
     }
-
-    private void OnMouseDown()
-    {
-        Press();
-    }
 }
 
 public static class WhiteboardPageButtonStyler

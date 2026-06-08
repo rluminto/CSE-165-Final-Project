@@ -7,10 +7,6 @@ using UnityEngine;
 using UnityEngine.Networking;
 using UnityEngine.UI;
 
-#if ENABLE_INPUT_SYSTEM
-using UnityEngine.InputSystem;
-#endif
-
 #if UNITY_ANDROID && !UNITY_EDITOR
 using UnityEngine.Android;
 #endif
@@ -19,9 +15,11 @@ public class SpeechToTextManager : MonoBehaviour
 {
     [Header("Gemini Settings")]
     [SerializeField] private string apiKey = "";
-    [SerializeField] private string model = "gemini-2.5-flash";
-    [SerializeField] private int maxTranscriptRetries = 2;
-    [SerializeField] private float retryDelaySeconds = 1.5f;
+    [SerializeField] private string model = "gemini-3.5-flash";
+    [SerializeField] private string[] fallbackModels = { "gemini-2.5-flash" };
+    [SerializeField] private int maxTranscriptRetries = 1;
+    [SerializeField] private float retryDelaySeconds = 0.75f;
+    [SerializeField] private int requestTimeoutSeconds = 25;
 
     [Header("Recording")]
     [SerializeField] private int maxRecordSeconds = 20;
@@ -76,7 +74,7 @@ public class SpeechToTextManager : MonoBehaviour
 
     private void Update()
     {
-        if (WasKeyboardTogglePressed() || WasControllerTogglePressed())
+        if (WasControllerTogglePressed())
         {
             ToggleRecording();
         }
@@ -174,52 +172,78 @@ public class SpeechToTextManager : MonoBehaviour
 
         string base64Audio = Convert.ToBase64String(wavBytes);
         string requestJson = BuildTranscriptionRequestJson(base64Audio);
-        string url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent";
 
         string rawResponse = "";
         long responseCode = 0;
         string requestError = "";
+        string[] modelsToTry = BuildTranscriptionModelList();
+        bool requestSucceeded = false;
 
-        for (int attempt = 1; attempt <= maxTranscriptRetries + 1; attempt++)
+        foreach (string modelName in modelsToTry)
         {
-            if (attempt > 1)
+            string url = "https://generativelanguage.googleapis.com/v1beta/models/" + modelName + ":generateContent";
+
+            for (int attempt = 1; attempt <= maxTranscriptRetries + 1; attempt++)
             {
-                ShowStatus("Transcribing...\nRetry " + attempt + "/" + (maxTranscriptRetries + 1));
-            }
-
-            using (UnityWebRequest request = new UnityWebRequest(url, UnityWebRequest.kHttpVerbPOST))
-            {
-                byte[] bodyRaw = Encoding.UTF8.GetBytes(requestJson);
-                request.uploadHandler = new UploadHandlerRaw(bodyRaw);
-                request.downloadHandler = new DownloadHandlerBuffer();
-                request.SetRequestHeader("Content-Type", "application/json");
-                request.SetRequestHeader("x-goog-api-key", apiKey);
-
-                yield return request.SendWebRequest();
-
-                rawResponse = request.downloadHandler != null ? request.downloadHandler.text : "";
-                responseCode = request.responseCode;
-                requestError = request.error;
-
-                if (request.result == UnityWebRequest.Result.Success)
+                if (attempt > 1)
                 {
-                    break;
+                    ShowStatus("Transcribing...\nRetry " + attempt + "/" + (maxTranscriptRetries + 1));
+                }
+                else if (modelsToTry.Length > 1)
+                {
+                    ShowStatus("Transcribing...\nTrying " + modelName);
                 }
 
-                Debug.LogError("Speech-to-text request failed. HTTP Code: " + responseCode + ", Unity Error: " + requestError);
-
-                if (verboseLogging && !IsBlank(rawResponse))
+                using (UnityWebRequest request = new UnityWebRequest(url, UnityWebRequest.kHttpVerbPOST))
                 {
-                    Debug.Log("Speech-to-text error response:\n" + rawResponse);
+                    byte[] bodyRaw = Encoding.UTF8.GetBytes(requestJson);
+                    request.uploadHandler = new UploadHandlerRaw(bodyRaw);
+                    request.downloadHandler = new DownloadHandlerBuffer();
+                    request.timeout = requestTimeoutSeconds;
+                    request.SetRequestHeader("Content-Type", "application/json");
+                    request.SetRequestHeader("x-goog-api-key", apiKey);
+
+                    yield return request.SendWebRequest();
+
+                    rawResponse = request.downloadHandler != null ? request.downloadHandler.text : "";
+                    responseCode = request.responseCode;
+                    requestError = request.error;
+
+                    if (request.result == UnityWebRequest.Result.Success)
+                    {
+                        requestSucceeded = true;
+                        model = modelName;
+                        break;
+                    }
+
+                    Debug.LogWarning(
+                        "Speech-to-text request failed on " + modelName +
+                        ". HTTP Code: " + responseCode +
+                        ", Unity Error: " + requestError);
+
+                    if (verboseLogging && !IsBlank(rawResponse))
+                    {
+                        Debug.Log("Speech-to-text error response:\n" + rawResponse);
+                    }
                 }
+
+                if (IsRetryableSpeechToTextError(responseCode) && attempt <= maxTranscriptRetries)
+                {
+                    yield return new WaitForSeconds(retryDelaySeconds * attempt);
+                    continue;
+                }
+
+                break;
             }
 
-            if (IsRetryableSpeechToTextError(responseCode) && attempt <= maxTranscriptRetries)
+            if (requestSucceeded)
             {
-                yield return new WaitForSeconds(retryDelaySeconds * attempt);
-                continue;
+                break;
             }
+        }
 
+        if (!requestSucceeded)
+        {
             ShowStatus(BuildSpeechToTextFailureMessage(responseCode, requestError));
             FinishTranscription();
             yield break;
@@ -276,6 +300,41 @@ public class SpeechToTextManager : MonoBehaviour
         {
             Debug.Log(IsBlank(microphoneDevice) ? "Using default microphone." : "Using microphone: " + microphoneDevice);
         }
+    }
+
+    private string[] BuildTranscriptionModelList()
+    {
+        var models = new System.Collections.Generic.List<string>();
+        AddModelIfUnique(models, model);
+
+        if (fallbackModels != null)
+        {
+            foreach (string fallbackModel in fallbackModels)
+            {
+                AddModelIfUnique(models, fallbackModel);
+            }
+        }
+
+        return models.ToArray();
+    }
+
+    private void AddModelIfUnique(System.Collections.Generic.List<string> models, string modelName)
+    {
+        if (IsBlank(modelName))
+        {
+            return;
+        }
+
+        string trimmedModel = modelName.Trim();
+        foreach (string existingModel in models)
+        {
+            if (string.Equals(existingModel, trimmedModel, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+        }
+
+        models.Add(trimmedModel);
     }
 
     private string BuildTranscriptionRequestJson(string base64Audio)
@@ -448,17 +507,6 @@ public class SpeechToTextManager : MonoBehaviour
         }
     }
 
-    private bool WasKeyboardTogglePressed()
-    {
-#if ENABLE_INPUT_SYSTEM
-        return Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame;
-#elif ENABLE_LEGACY_INPUT_MANAGER
-        return Input.GetKeyDown(KeyCode.R);
-#else
-        return false;
-#endif
-    }
-
     private bool WasControllerTogglePressed()
     {
         return OVRInput.GetDown(controllerToggleButton);
@@ -466,7 +514,9 @@ public class SpeechToTextManager : MonoBehaviour
 
     private bool IsRetryableSpeechToTextError(long responseCode)
     {
-        return responseCode == 429 ||
+        return responseCode == 0 ||
+            responseCode == 408 ||
+            responseCode == 429 ||
             responseCode == 500 ||
             responseCode == 502 ||
             responseCode == 503 ||

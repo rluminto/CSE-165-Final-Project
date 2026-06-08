@@ -2,10 +2,6 @@ using System;
 using TMPro;
 using UnityEngine;
 
-#if ENABLE_INPUT_SYSTEM
-using UnityEngine.InputSystem;
-#endif
-
 public class InterviewExperienceController : MonoBehaviour
 {
     [Header("Scene References")]
@@ -16,23 +12,18 @@ public class InterviewExperienceController : MonoBehaviour
     [Header("Experience Layout")]
     [SerializeField] private bool attachControlsToWhiteboard = true;
     [SerializeField] private Vector3 controlPanelPosition = new Vector3(1.18f, 1.2f, -0.52f);
-    [SerializeField] private Vector3 controlPanelLocalPosition = new Vector3(0f, -0.94f, -0.56f);
+    [SerializeField] private Vector3 controlPanelLocalPosition = new Vector3(0f, -0.78f, -0.56f);
     [SerializeField] private Vector3 controlPanelLocalEulerAngles = Vector3.zero;
     [SerializeField] private bool hideLegacyPageButtons = true;
     [SerializeField] private bool tuneWhiteboardTextFrame = true;
     [SerializeField] private bool addWhiteboardMoveHandle = true;
     [SerializeField] private bool addWhiteboardPageIndicator = true;
     [SerializeField] private Vector3 whiteboardSurfaceScale = new Vector3(2.35f, 1.25f, 0.053f);
-    [SerializeField] private Vector2 whiteboardTextFrameSize = new Vector2(43f, 17f);
+    [SerializeField] private Vector2 whiteboardTextFrameSize = new Vector2(29.5f, 28f);
     [SerializeField] private bool polishGeneratedMaterials = true;
-
-    [Header("Editor Testing")]
-    [SerializeField] private bool enableDesktopTesting = true;
-    [SerializeField] private Vector3 desktopStartPosition = new Vector3(0f, 1.35f, -2.35f);
-    [SerializeField] private float desktopStartYaw = 0f;
-    [SerializeField] private float desktopMoveSpeed = 2.2f;
-    [SerializeField] private float desktopFastMoveMultiplier = 2f;
-    [SerializeField] private float desktopLookSpeed = 0.12f;
+    [SerializeField] private bool enableVrLocomotion = true;
+    [SerializeField] private bool hideLegacyControllerPointers = true;
+    [SerializeField] private bool ensurePresentationColliders = true;
 
     private readonly string[] interviewQuestions =
     {
@@ -53,9 +44,9 @@ public class InterviewExperienceController : MonoBehaviour
     private InterviewWorldButton questionButton;
     private TextMeshPro statusLabel;
     private Renderer statusIndicatorRenderer;
-    private Transform desktopRigRoot;
     private TMP_FontAsset whiteboardFont;
     private Material whiteboardFontMaterial;
+    private float legacyPointerCleanupEndTime;
 
     private readonly Color readyColor = new Color(0.1f, 0.48f, 0.58f);
     private readonly Color recordingColor = new Color(0.74f, 0.18f, 0.16f);
@@ -68,19 +59,22 @@ public class InterviewExperienceController : MonoBehaviour
         speechToTextManager = speechToTextManager != null ? speechToTextManager : FindAnyObjectByType<SpeechToTextManager>();
         whiteboard = whiteboard != null ? whiteboard : FindAnyObjectByType<WhiteboardController>();
         CacheWhiteboardTypography();
-        DisableDesktopOnlyMetaInteractionErrors();
-        HideDesktopOnlyControllerVisuals();
+        DisableUnusedMetaInteractionComponents();
+        HideLegacyControllerPointerVisuals();
+        EnsurePresentationColliders();
+        EnsureVrLocomotionFallback();
         TuneWhiteboardSurface();
         TuneWhiteboardForVr();
+        legacyPointerCleanupEndTime = Time.unscaledTime + 3f;
 
         if (geminiManager != null)
         {
             geminiManager.SetInterviewQuestion(interviewQuestions[currentQuestionIndex]);
         }
 
-        InitializeDesktopTesting();
         BuildCoachConsole();
         EnableWhiteboardScrolling();
+        EnableWhiteboardGrip();
         BuildWhiteboardMoveHandle();
         BuildWhiteboardPageIndicator();
         HideLegacyPagingButtons();
@@ -88,23 +82,15 @@ public class InterviewExperienceController : MonoBehaviour
 
     private void Update()
     {
-        if (WasKeyPressed(Key.N))
-        {
-            NextQuestion();
-        }
-
-        if (WasKeyPressed(Key.M))
-        {
-            SubmitSampleAnswer();
-        }
-
-        if (WasKeyPressed(Key.B))
-        {
-            ShowSampleFeedback();
-        }
-
         RefreshRecordButton();
-        UpdateDesktopTesting();
+    }
+
+    private void LateUpdate()
+    {
+        if (hideLegacyControllerPointers && Time.unscaledTime <= legacyPointerCleanupEndTime)
+        {
+            HideLegacyControllerPointerVisuals();
+        }
     }
 
     private void BuildCoachConsole()
@@ -127,7 +113,7 @@ public class InterviewExperienceController : MonoBehaviour
         GameObject background = GameObject.CreatePrimitive(PrimitiveType.Cube);
         background.name = "Coach Control Dock";
         background.transform.SetParent(panelRoot.transform, false);
-        background.transform.localScale = new Vector3(1.16f, 0.42f, 0.03f);
+        background.transform.localScale = new Vector3(0.66f, 0.2f, 0.03f);
         SetRendererColor(background, new Color(0.045f, 0.052f, 0.058f));
         Destroy(background.GetComponent<Collider>());
 
@@ -136,31 +122,31 @@ public class InterviewExperienceController : MonoBehaviour
         recordButton = CreateButton(
             panelRoot.transform,
             "Record",
-            new Vector3(-0.3f, 0.02f, -0.065f),
-            new Vector2(0.42f, 0.16f),
+            new Vector3(-0.21f, -0.035f, -0.065f),
+            new Vector2(0.17f, 0.075f),
             new Color(0.05f, 0.29f, 0.45f),
             ToggleRecording,
-            14.5f
+            8f
         );
 
         CreateButton(
             panelRoot.transform,
             "Preview",
-            new Vector3(0f, -0.14f, -0.065f),
-            new Vector2(0.78f, 0.12f),
+            new Vector3(0f, -0.035f, -0.065f),
+            new Vector2(0.17f, 0.075f),
             new Color(0.14f, 0.34f, 0.22f),
             ShowSampleFeedback,
-            12.5f
+            7.4f
         );
 
         questionButton = CreateButton(
             panelRoot.transform,
             GetQuestionLabel(),
-            new Vector3(0.31f, 0.02f, -0.065f),
-            new Vector2(0.34f, 0.14f),
+            new Vector3(0.21f, -0.035f, -0.065f),
+            new Vector2(0.17f, 0.075f),
             new Color(0.18f, 0.21f, 0.36f),
             NextQuestion,
-            12.5f
+            7.2f
         );
 
         RefreshRecordButton();
@@ -190,7 +176,7 @@ public class InterviewExperienceController : MonoBehaviour
         SetRendererColor(face, color);
         Destroy(face.GetComponent<Collider>());
 
-        const float labelScale = 0.055f;
+        const float labelScale = 0.03f;
         TextMeshPro text = CreateText(
             label + " Label",
             label,
@@ -212,16 +198,16 @@ public class InterviewExperienceController : MonoBehaviour
         GameObject chip = GameObject.CreatePrimitive(PrimitiveType.Cube);
         chip.name = "Coach Status Chip";
         chip.transform.SetParent(parent, false);
-        chip.transform.localPosition = new Vector3(-0.27f, 0.135f, -0.067f);
-        chip.transform.localScale = new Vector3(0.46f, 0.075f, 0.02f);
+        chip.transform.localPosition = new Vector3(0f, 0.062f, -0.067f);
+        chip.transform.localScale = new Vector3(0.34f, 0.04f, 0.02f);
         SetRendererColor(chip, new Color(0.085f, 0.095f, 0.105f));
         Destroy(chip.GetComponent<Collider>());
 
         GameObject indicator = GameObject.CreatePrimitive(PrimitiveType.Sphere);
         indicator.name = "Coach Status Indicator";
         indicator.transform.SetParent(parent, false);
-        indicator.transform.localPosition = new Vector3(-0.45f, 0.135f, -0.095f);
-        indicator.transform.localScale = new Vector3(0.038f, 0.038f, 0.015f);
+        indicator.transform.localPosition = new Vector3(-0.13f, 0.062f, -0.095f);
+        indicator.transform.localScale = new Vector3(0.022f, 0.022f, 0.012f);
         Destroy(indicator.GetComponent<Collider>());
 
         statusIndicatorRenderer = indicator.GetComponent<Renderer>();
@@ -234,11 +220,11 @@ public class InterviewExperienceController : MonoBehaviour
             "Coach Status Label",
             "Ready",
             parent,
-            new Vector3(-0.25f, 0.135f, -0.095f),
-            10.5f,
+            new Vector3(0.018f, 0.062f, -0.095f),
+            7f,
             new Color(0.92f, 0.94f, 0.92f),
-            new Vector2(5.4f, 0.85f),
-            0.045f
+            new Vector2(4.8f, 0.7f),
+            0.028f
         );
         statusLabel.alignment = TextAlignmentOptions.MidlineLeft;
     }
@@ -267,6 +253,28 @@ public class InterviewExperienceController : MonoBehaviour
         scrollSurface.Initialize(whiteboard, surface.GetComponent<Renderer>());
     }
 
+    private void EnableWhiteboardGrip()
+    {
+        if (whiteboard == null)
+        {
+            return;
+        }
+
+        Transform surface = GetWhiteboardSurfaceTransform();
+        if (surface == null)
+        {
+            return;
+        }
+
+        WhiteboardGripSurface gripSurface = surface.GetComponent<WhiteboardGripSurface>();
+        if (gripSurface == null)
+        {
+            gripSurface = surface.gameObject.AddComponent<WhiteboardGripSurface>();
+        }
+
+        gripSurface.Initialize(whiteboard.transform, surface.GetComponent<Renderer>());
+    }
+
     private void BuildWhiteboardMoveHandle()
     {
         if (!addWhiteboardMoveHandle || whiteboard == null)
@@ -287,15 +295,12 @@ public class InterviewExperienceController : MonoBehaviour
         handle.transform.localScale = new Vector3(0.5f, 0.06f, 0.04f);
         SetRendererColor(handle, new Color(0.09f, 0.12f, 0.14f));
 
-        WhiteboardMoveHandle moveHandle = handle.AddComponent<WhiteboardMoveHandle>();
-        moveHandle.Initialize(whiteboard.transform, handle.GetComponent<Renderer>());
-
         TextMeshPro label = CreateText(
             "Whiteboard Move Label",
-            "Move Board",
+            "Grip Board",
             handle.transform,
             new Vector3(0f, 0f, -0.075f),
-            9.5f,
+            9f,
             new Color(0.94f, 0.96f, 0.96f),
             new Vector2(6f, 0.9f),
             0.05f
@@ -386,11 +391,13 @@ public class InterviewExperienceController : MonoBehaviour
         }
 
         RectTransform rectTransform = boardText.rectTransform;
-        rectTransform.localPosition = new Vector3(0f, 0.05f, rectTransform.localPosition.z);
+        rectTransform.localPosition = new Vector3(0f, 0.02f, rectTransform.localPosition.z);
+        rectTransform.localScale = new Vector3(0.033f, 0.033f, 0.033f);
         rectTransform.sizeDelta = whiteboardTextFrameSize;
 
-        boardText.margin = new Vector4(0.25f, 0.15f, 0.55f, 0.15f);
-        boardText.lineSpacing = -2f;
+        boardText.margin = new Vector4(0.22f, 0.16f, 0.22f, 0.16f);
+        boardText.lineSpacing = -1f;
+        boardText.raycastTarget = false;
     }
 
     private void TuneWhiteboardSurface()
@@ -415,44 +422,32 @@ public class InterviewExperienceController : MonoBehaviour
         }
     }
 
-    private void DisableDesktopOnlyMetaInteractionErrors()
+    private void DisableUnusedMetaInteractionComponents()
     {
-#if UNITY_EDITOR
-        if (IsHeadsetActiveInEditor())
-        {
-            return;
-        }
-
         foreach (MonoBehaviour component in FindObjectsByType<MonoBehaviour>())
         {
             Type componentType = component.GetType();
-            if (componentType.Namespace != "Oculus.Interaction")
+            if (componentType.Namespace == null ||
+                !componentType.Namespace.StartsWith("Oculus.Interaction", StringComparison.Ordinal))
             {
                 continue;
             }
 
-            string typeName = componentType.Name;
-            if (typeName == "InteractorGroup" ||
-                typeName == "ActiveStateTracker" ||
-                typeName == "ActiveStateUnityEventWrapper")
-            {
-                component.enabled = false;
-            }
+            component.enabled = false;
         }
-#endif
     }
 
-    private void HideDesktopOnlyControllerVisuals()
+    private void HideLegacyControllerPointerVisuals()
     {
-#if UNITY_EDITOR
-        if (IsHeadsetActiveInEditor())
+        if (!hideLegacyControllerPointers)
         {
             return;
         }
 
         foreach (LineRenderer lineRenderer in FindObjectsByType<LineRenderer>())
         {
-            if (IsControllerVisual(lineRenderer.transform))
+            if (!IsCoachPointerVisual(lineRenderer.transform) &&
+                (IsControllerVisual(lineRenderer.transform) || IsMagentaLine(lineRenderer)))
             {
                 lineRenderer.enabled = false;
             }
@@ -465,12 +460,165 @@ public class InterviewExperienceController : MonoBehaviour
                 continue;
             }
 
-            if (IsMagentaRenderer(renderer) && IsControllerVisual(renderer.transform))
+            if (!IsCoachPointerVisual(renderer.transform) &&
+                IsMagentaRenderer(renderer) &&
+                IsControllerVisual(renderer.transform))
             {
                 renderer.enabled = false;
             }
         }
-#endif
+    }
+
+    private void EnsureVrLocomotionFallback()
+    {
+        if (!enableVrLocomotion)
+        {
+            return;
+        }
+
+        Transform rigRoot = GetVrRigRoot();
+        if (rigRoot == null)
+        {
+            return;
+        }
+
+        OVRThumbstickLocomotion locomotion = rigRoot.GetComponent<OVRThumbstickLocomotion>();
+        if (locomotion == null)
+        {
+            locomotion = rigRoot.gameObject.AddComponent<OVRThumbstickLocomotion>();
+        }
+
+        locomotion.Configure(GetHeadsetTransform());
+    }
+
+    private void EnsurePresentationColliders()
+    {
+        if (!ensurePresentationColliders)
+        {
+            return;
+        }
+
+        foreach (MeshRenderer renderer in FindObjectsByType<MeshRenderer>())
+        {
+            if (!ShouldHaveSceneCollider(renderer))
+            {
+                continue;
+            }
+
+            if (renderer.GetComponent<Collider>() != null)
+            {
+                continue;
+            }
+
+            BoxCollider collider = renderer.gameObject.AddComponent<BoxCollider>();
+            MeshFilter meshFilter = renderer.GetComponent<MeshFilter>();
+            if (meshFilter != null && meshFilter.sharedMesh != null)
+            {
+                collider.center = meshFilter.sharedMesh.bounds.center;
+                collider.size = EnsureMinimumColliderThickness(meshFilter.sharedMesh.bounds.size);
+            }
+            else
+            {
+                Bounds localBounds = renderer.localBounds;
+                collider.center = localBounds.center;
+                collider.size = EnsureMinimumColliderThickness(localBounds.size);
+            }
+        }
+
+        foreach (SkinnedMeshRenderer renderer in FindObjectsByType<SkinnedMeshRenderer>())
+        {
+            if (!ShouldHaveSceneCollider(renderer) ||
+                renderer.GetComponent<Collider>() != null ||
+                renderer.GetComponentInParent<CharacterController>() != null)
+            {
+                continue;
+            }
+
+            CapsuleCollider collider = renderer.gameObject.AddComponent<CapsuleCollider>();
+            Bounds localBounds = renderer.localBounds;
+            collider.center = localBounds.center;
+            collider.height = Mathf.Max(0.25f, localBounds.size.y);
+            collider.radius = Mathf.Max(0.12f, Mathf.Max(localBounds.size.x, localBounds.size.z) * 0.32f);
+            collider.direction = 1;
+        }
+    }
+
+    private bool ShouldHaveSceneCollider(Renderer renderer)
+    {
+        if (renderer == null || renderer is LineRenderer || renderer.GetComponentInParent<ControllerRaycast>() != null)
+        {
+            return false;
+        }
+
+        string objectName = renderer.gameObject.name;
+        if (ContainsAny(objectName,
+                "Text",
+                "Label",
+                "Pointer",
+                "Reticle",
+                "Indicator",
+                "Status",
+                "Controller",
+                "Hand",
+                "Eye",
+                "Coach Control",
+                "Button Face"))
+        {
+            return false;
+        }
+
+        Vector3 size = renderer.bounds.size;
+        int largeDimensions = 0;
+        largeDimensions += size.x >= 0.12f ? 1 : 0;
+        largeDimensions += size.y >= 0.12f ? 1 : 0;
+        largeDimensions += size.z >= 0.12f ? 1 : 0;
+        return largeDimensions >= 2;
+    }
+
+    private Vector3 EnsureMinimumColliderThickness(Vector3 size)
+    {
+        return new Vector3(
+            Mathf.Max(size.x, 0.06f),
+            Mathf.Max(size.y, 0.06f),
+            Mathf.Max(size.z, 0.06f)
+        );
+    }
+
+    private bool ContainsAny(string value, params string[] tokens)
+    {
+        foreach (string token in tokens)
+        {
+            if (value.IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private Transform GetVrRigRoot()
+    {
+        OVRCameraRig cameraRig = FindAnyObjectByType<OVRCameraRig>();
+        if (cameraRig != null)
+        {
+            return cameraRig.transform;
+        }
+
+        Transform headset = GetHeadsetTransform();
+        return headset != null ? headset.root : null;
+    }
+
+    private Transform GetHeadsetTransform()
+    {
+        GameObject centerEye = GameObject.Find("CenterEyeAnchor");
+        if (centerEye != null)
+        {
+            return centerEye.transform;
+        }
+
+        Camera camera = Camera.main;
+        return camera != null ? camera.transform : null;
     }
 
     private bool IsControllerVisual(Transform target)
@@ -493,6 +641,35 @@ public class InterviewExperienceController : MonoBehaviour
         return false;
     }
 
+    private bool IsCoachPointerVisual(Transform target)
+    {
+        Transform current = target;
+        while (current != null)
+        {
+            if (current.name.Contains("Coach Pointer") ||
+                current.name.Contains("Coach Reticle"))
+            {
+                return true;
+            }
+
+            current = current.parent;
+        }
+
+        return false;
+    }
+
+    private bool IsMagentaLine(LineRenderer lineRenderer)
+    {
+        if (lineRenderer == null)
+        {
+            return false;
+        }
+
+        return IsMagentaColor(lineRenderer.startColor) ||
+            IsMagentaColor(lineRenderer.endColor) ||
+            IsMagentaRenderer(lineRenderer);
+    }
+
     private bool IsMagentaRenderer(Renderer renderer)
     {
         if (renderer == null ||
@@ -503,7 +680,12 @@ public class InterviewExperienceController : MonoBehaviour
         }
 
         Color color = renderer.sharedMaterial.color;
-        return color.r > 0.85f && color.b > 0.85f && color.g < 0.25f;
+        return IsMagentaColor(color);
+    }
+
+    private bool IsMagentaColor(Color color)
+    {
+        return color.r > 0.85f && color.b > 0.85f && color.g < 0.35f;
     }
 
     private TextMeshPro CreateText(
@@ -646,115 +828,6 @@ public class InterviewExperienceController : MonoBehaviour
         }
     }
 
-    private void InitializeDesktopTesting()
-    {
-#if UNITY_EDITOR
-        if (!enableDesktopTesting || IsHeadsetActiveInEditor())
-        {
-            return;
-        }
-
-        Camera camera = Camera.main;
-        if (camera == null)
-        {
-            return;
-        }
-
-        desktopRigRoot = camera.transform.root;
-        ResetDesktopStartPose();
-#endif
-    }
-
-    private void UpdateDesktopTesting()
-    {
-#if UNITY_EDITOR && ENABLE_INPUT_SYSTEM
-        if (!enableDesktopTesting || desktopRigRoot == null || Keyboard.current == null)
-        {
-            return;
-        }
-
-        Keyboard keyboard = Keyboard.current;
-        Vector3 input = Vector3.zero;
-
-        if (keyboard.wKey.isPressed || keyboard.upArrowKey.isPressed)
-        {
-            input.z += 1f;
-        }
-
-        if (keyboard.sKey.isPressed || keyboard.downArrowKey.isPressed)
-        {
-            input.z -= 1f;
-        }
-
-        if (keyboard.dKey.isPressed)
-        {
-            input.x += 1f;
-        }
-
-        if (keyboard.aKey.isPressed)
-        {
-            input.x -= 1f;
-        }
-
-        if (keyboard.spaceKey.isPressed)
-        {
-            input.y += 1f;
-        }
-
-        if (keyboard.cKey.isPressed)
-        {
-            input.y -= 1f;
-        }
-
-        if (keyboard.homeKey.wasPressedThisFrame)
-        {
-            ResetDesktopStartPose();
-        }
-
-        if (Mouse.current != null && Mouse.current.rightButton.isPressed)
-        {
-            float yaw = Mouse.current.delta.ReadValue().x * desktopLookSpeed;
-            desktopRigRoot.Rotate(Vector3.up, yaw, Space.World);
-        }
-
-        if (input.sqrMagnitude <= 0f)
-        {
-            return;
-        }
-
-        Vector3 forward = desktopRigRoot.forward;
-        forward.y = 0f;
-        forward.Normalize();
-
-        Vector3 right = desktopRigRoot.right;
-        right.y = 0f;
-        right.Normalize();
-
-        Vector3 movement = right * input.x + Vector3.up * input.y + forward * input.z;
-        float speed = desktopMoveSpeed;
-
-        if (keyboard.leftShiftKey.isPressed || keyboard.rightShiftKey.isPressed)
-        {
-            speed *= desktopFastMoveMultiplier;
-        }
-
-        desktopRigRoot.position += movement.normalized * speed * Time.deltaTime;
-#endif
-    }
-
-    private void ResetDesktopStartPose()
-    {
-#if UNITY_EDITOR
-        if (desktopRigRoot == null)
-        {
-            return;
-        }
-
-        desktopRigRoot.position = desktopStartPosition;
-        desktopRigRoot.rotation = Quaternion.Euler(0f, desktopStartYaw, 0f);
-#endif
-    }
-
     private Transform GetWhiteboardSurfaceTransform()
     {
         if (whiteboard == null)
@@ -769,15 +842,6 @@ public class InterviewExperienceController : MonoBehaviour
         }
 
         return whiteboard.transform;
-    }
-
-    private bool IsHeadsetActiveInEditor()
-    {
-#if UNITY_EDITOR
-        return OVRManager.isHmdPresent;
-#else
-        return false;
-#endif
     }
 
     private string GetQuestionLabel()
@@ -803,15 +867,6 @@ public class InterviewExperienceController : MonoBehaviour
         }
 
         target.rotation = Quaternion.LookRotation(target.position - camera.transform.position, Vector3.up);
-    }
-
-    private bool WasKeyPressed(Key key)
-    {
-#if ENABLE_INPUT_SYSTEM
-        return Keyboard.current != null && Keyboard.current[key].wasPressedThisFrame;
-#else
-        return false;
-#endif
     }
 }
 
@@ -852,11 +907,6 @@ public class InterviewWorldButton : MonoBehaviour, IWorldInteractable
     {
         onPressed?.Invoke();
         StartCoroutine(Flash());
-    }
-
-    private void OnMouseDown()
-    {
-        Press();
     }
 
     private System.Collections.IEnumerator Flash()
@@ -913,12 +963,8 @@ public class WhiteboardPageIndicator : MonoBehaviour
 
         int totalPages = Mathf.Max(1, whiteboard.TotalPages);
         int currentPage = Mathf.Clamp(whiteboard.CurrentPage, 1, totalPages);
-        float thumbHeight = totalPages <= 1
-            ? trackHeight
-            : Mathf.Clamp(trackHeight / totalPages, 0.11f, trackHeight);
-        float progress = totalPages <= 1
-            ? 0f
-            : (currentPage - 1f) / (totalPages - 1f);
+        float thumbHeight = Mathf.Clamp(trackHeight * whiteboard.VisibleScrollFraction, 0.11f, trackHeight);
+        float progress = whiteboard.ScrollProgress;
         float travel = (trackHeight - thumbHeight) * 0.5f;
         float thumbY = Mathf.Lerp(travel, -travel, progress);
 
@@ -931,7 +977,7 @@ public class WhiteboardPageIndicator : MonoBehaviour
 
         if (pageLabel != null)
         {
-            pageLabel.text = currentPage + "/" + totalPages;
+            pageLabel.text = totalPages <= 1 ? "" : currentPage + "/" + totalPages;
         }
     }
 }
@@ -982,48 +1028,6 @@ public class WhiteboardScrollSurface : MonoBehaviour, IWorldDragInteractable
         SetActiveTint(false);
     }
 
-#if UNITY_EDITOR && ENABLE_INPUT_SYSTEM
-    private void OnMouseDown()
-    {
-        if (TryGetMouseRay(out Ray ray) && TryGetLocalY(ray, out float localY))
-        {
-            isDragging = true;
-            lastLocalY = localY;
-            whiteboard?.ResetScrollGesture();
-            SetActiveTint(true);
-        }
-    }
-
-    private void OnMouseDrag()
-    {
-        if (isDragging && TryGetMouseRay(out Ray ray))
-        {
-            Drag(ray);
-        }
-    }
-
-    private void OnMouseUp()
-    {
-        if (isDragging)
-        {
-            EndDrag();
-        }
-    }
-
-    private bool TryGetMouseRay(out Ray ray)
-    {
-        Camera camera = Camera.main;
-        if (camera == null || Mouse.current == null)
-        {
-            ray = default;
-            return false;
-        }
-
-        ray = camera.ScreenPointToRay(Mouse.current.position.ReadValue());
-        return true;
-    }
-#endif
-
     private bool TryGetLocalY(Ray ray, out float localY)
     {
         Plane boardPlane = new Plane(transform.forward, transform.position);
@@ -1051,115 +1055,143 @@ public class WhiteboardScrollSurface : MonoBehaviour, IWorldDragInteractable
     }
 }
 
-public class WhiteboardMoveHandle : MonoBehaviour, IWorldDragInteractable
+public class WhiteboardGripSurface : MonoBehaviour, IWorldGripInteractable
 {
     private Transform boardRoot;
-    private Renderer handleRenderer;
+    private Renderer boardRenderer;
     private Color baseColor;
-    private Plane dragPlane;
-    private Vector3 grabOffset;
-    private bool isDragging;
+    private Vector3 gripPositionOffset;
+    private Quaternion gripRotationOffset;
+    private Vector3 lockedBoardEuler;
+    private bool isGripping;
+    private float verticalVelocity;
+
+    private const float FloorY = 0f;
+    private const float Gravity = -5.5f;
 
     public void Initialize(Transform targetRoot, Renderer highlightRenderer)
     {
         boardRoot = targetRoot;
-        handleRenderer = highlightRenderer != null ? highlightRenderer : GetComponent<Renderer>();
+        boardRenderer = highlightRenderer != null ? highlightRenderer : GetComponent<Renderer>();
 
-        if (handleRenderer != null)
+        if (boardRenderer != null)
         {
-            baseColor = handleRenderer.material.color;
+            baseColor = boardRenderer.material.color;
         }
     }
 
-    public void BeginDrag(RaycastHit hit)
+    private void Update()
+    {
+        if (!isGripping)
+        {
+            ApplyGravityToFloor();
+        }
+    }
+
+    public void BeginGrip(RaycastHit hit, Ray ray, Vector3 controllerPosition, Quaternion controllerRotation)
     {
         if (boardRoot == null)
         {
             return;
         }
 
-        isDragging = true;
-        Vector3 planeNormal = GetDragPlaneNormal();
-        dragPlane = new Plane(planeNormal, hit.point);
-        grabOffset = boardRoot.position - hit.point;
+        isGripping = true;
+        verticalVelocity = 0f;
+        gripPositionOffset = boardRoot.position - controllerPosition;
+        gripRotationOffset = Quaternion.Inverse(controllerRotation) * boardRoot.rotation;
+        lockedBoardEuler = boardRoot.rotation.eulerAngles;
         SetActiveTint(true);
     }
 
-    public void Drag(Ray ray)
+    public void Grip(Ray ray, Vector3 controllerPosition, Quaternion controllerRotation)
     {
-        if (!isDragging || boardRoot == null || !dragPlane.Raycast(ray, out float distance))
+        if (!isGripping || boardRoot == null)
         {
             return;
         }
 
-        Vector3 newPosition = ray.GetPoint(distance) + grabOffset;
-        newPosition.y = Mathf.Clamp(newPosition.y, 0.35f, 2.4f);
-        boardRoot.position = newPosition;
+        boardRoot.position = controllerPosition + gripPositionOffset;
+        boardRoot.rotation = BuildYawOnlyRotation(controllerRotation * gripRotationOffset);
     }
 
-    public void EndDrag()
+    public void EndGrip()
     {
-        isDragging = false;
+        isGripping = false;
         SetActiveTint(false);
     }
 
-#if UNITY_EDITOR && ENABLE_INPUT_SYSTEM
-    private void OnMouseDown()
+    private Quaternion BuildYawOnlyRotation(Quaternion requestedRotation)
     {
-        if (TryGetMouseRay(out Ray ray) && Physics.Raycast(ray, out RaycastHit hit))
-        {
-            BeginDrag(hit);
-        }
+        Vector3 euler = requestedRotation.eulerAngles;
+        return Quaternion.Euler(lockedBoardEuler.x, euler.y, lockedBoardEuler.z);
     }
 
-    private void OnMouseDrag()
+    private void ApplyGravityToFloor()
     {
-        if (isDragging && TryGetMouseRay(out Ray ray))
+        if (boardRoot == null || !TryGetBoardBounds(out Bounds bounds))
         {
-            Drag(ray);
+            return;
         }
+
+        float bottom = bounds.min.y;
+        if (bottom <= FloorY + 0.002f)
+        {
+            Vector3 position = boardRoot.position;
+            position.y += FloorY - bottom;
+            boardRoot.position = position;
+            verticalVelocity = 0f;
+            return;
+        }
+
+        verticalVelocity += Gravity * Time.deltaTime;
+        float movement = verticalVelocity * Time.deltaTime;
+        float maxDrop = FloorY - bottom;
+
+        if (movement < maxDrop)
+        {
+            movement = maxDrop;
+        }
+
+        boardRoot.position += Vector3.up * movement;
     }
 
-    private void OnMouseUp()
+    private bool TryGetBoardBounds(out Bounds bounds)
     {
-        if (isDragging)
-        {
-            EndDrag();
-        }
-    }
+        Renderer[] renderers = boardRoot.GetComponentsInChildren<Renderer>();
+        bool hasBounds = false;
+        bounds = default;
 
-    private bool TryGetMouseRay(out Ray ray)
-    {
-        Camera camera = Camera.main;
-        if (camera == null || Mouse.current == null)
+        foreach (Renderer renderer in renderers)
         {
-            ray = default;
-            return false;
-        }
+            if (renderer == null ||
+                renderer is LineRenderer ||
+                renderer.GetComponentInParent<ControllerRaycast>() != null)
+            {
+                continue;
+            }
 
-        ray = camera.ScreenPointToRay(Mouse.current.position.ReadValue());
-        return true;
-    }
-#endif
-
-    private Vector3 GetDragPlaneNormal()
-    {
-        if (Camera.main != null)
-        {
-            return -Camera.main.transform.forward;
+            if (!hasBounds)
+            {
+                bounds = renderer.bounds;
+                hasBounds = true;
+            }
+            else
+            {
+                bounds.Encapsulate(renderer.bounds);
+            }
         }
 
-        return -transform.forward;
+        return hasBounds;
     }
 
     private void SetActiveTint(bool active)
     {
-        if (handleRenderer == null)
+        if (boardRenderer == null)
         {
             return;
         }
 
-        handleRenderer.material.color = active
+        boardRenderer.material.color = active
             ? new Color(0.2f, 0.45f, 0.52f)
             : baseColor;
     }
